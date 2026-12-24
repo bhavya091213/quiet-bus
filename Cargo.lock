@@ -45,6 +45,7 @@ version = "0.1.0"
 dependencies = [
  "quietbus-core",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
