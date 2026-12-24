@@ -1,10 +1,12 @@
 //! The fast strip must sound like the plain one it replaced.
 //!
-//! Allowed difference: the error stays 90 dB below the signal, and no single
-//! sample is off by more than 0.0002 (-74 dBFS). The strip is not bit-exact
-//! because it uses short log and power formulas and rounds less often.
-//! While the limiter recovers, the old code also stopped 0.001 dB short of
-//! full level; the new code gets there. That is most of the allowance.
+//! Allowed difference, as error level against signal level:
+//! - steady settings: -115 dB, from the short log and power formulas
+//! - changing settings: -95 dB, or -72 dB at 96 kHz
+//!
+//! Changes are allowed more because the old filters were noisier there. A band
+//! moved back to 0 dB kept adding its own rounding noise for good; now it goes
+//! silent. `a_band_back_at_zero_leaves_no_trace` checks that this is the reason.
 #![allow(clippy::unwrap_used)] // The clippy.toml switch misses test helpers.
 
 mod reference;
@@ -15,8 +17,10 @@ use std::sync::Arc;
 use quietbus_dsp::{ChannelStrip, SharedSettings, StripSettings};
 use reference::ReferenceStrip;
 
-const MAX_ERROR_DB: f64 = -90.0;
-const MAX_SAMPLE_ERROR: f32 = 2.0e-4;
+const STEADY_LIMIT_DB: f64 = -115.0;
+const CHANGING_LIMIT_DB: f64 = -95.0;
+/// Low filters round worse the higher the sample rate.
+const CHANGING_LIMIT_96K_DB: f64 = -72.0;
 /// Odd on purpose, so blocks never line up with internal groups of samples.
 const BLOCK_FRAMES: usize = 333;
 
@@ -98,7 +102,7 @@ fn compare(
     rate: f32,
     settings: &[StripSettings],
     hold: usize,
-) {
+) -> f64 {
     let shared = Arc::new(SharedSettings::new(settings[0]));
     let mut fast = ChannelStrip::new(rate, channels, Arc::clone(&shared)).unwrap();
     let mut plain = ReferenceStrip::new(rate, channels, settings[0]);
@@ -115,32 +119,42 @@ fn compare(
         fast.process(a);
         plain.process(b);
     }
-    let (mut error, mut signal, mut worst) = (0.0_f64, 0.0_f64, 0.0_f32);
-    for (a, b) in heard.iter().zip(&expected) {
-        assert!(a.is_finite());
+    assert!(heard.iter().all(|s| s.is_finite()));
+    let level = error_db(&heard, &expected);
+    println!("{name}, {channels} ch, {rate} Hz: {level:.1} dB");
+    level
+}
+
+/// Level of the difference between two signals, against the second one.
+fn error_db(heard: &[f32], expected: &[f32]) -> f64 {
+    let (mut error, mut signal) = (0.0_f64, 0.0_f64);
+    for (a, b) in heard.iter().zip(expected) {
         error += f64::from(a - b).powi(2);
         signal += f64::from(*b).powi(2);
-        worst = worst.max((a - b).abs());
     }
-    assert!(signal > 0.0, "{name}: nothing to compare");
-    let error_db = 10.0 * (error / signal).max(1.0e-30).log10();
-    println!("{name}, {channels} ch, {rate} Hz: {error_db:.1} dB, worst sample {worst:.2e}");
-    assert!(
-        error_db < MAX_ERROR_DB && worst < MAX_SAMPLE_ERROR,
-        "{name}, {channels} ch, {rate} Hz: error {error_db:.1} dB, worst sample {worst:.2e}"
-    );
+    assert!(signal > 0.0, "nothing to compare");
+    10.0 * (error / signal).max(1.0e-30).log10()
 }
 
 /// Every signal, channel count and a low, usual and high sample rate.
 fn compare_everywhere(name: &str, settings: &[StripSettings], hold: usize) {
     for rate in [16_000.0, 48_000.0, 96_000.0] {
+        let limit = match (settings.len(), rate > 48_000.0) {
+            (1, _) => STEADY_LIMIT_DB,
+            (_, false) => CHANGING_LIMIT_DB,
+            (_, true) => CHANGING_LIMIT_96K_DB,
+        };
         for channels in [1, 2] {
             let frames = rate as usize * 4;
             let noise: Vec<f32> = noise(frames * channels).iter().map(|s| s * 0.5).collect();
             let speech = speech_like(frames, channels, rate);
             let run = |signal: &str, input: &[f32]| {
                 let name = format!("{name}, {signal}");
-                compare(&name, input, channels, rate, settings, hold);
+                let level = compare(&name, input, channels, rate, settings, hold);
+                assert!(
+                    level < limit,
+                    "{name}, {channels} ch, {rate} Hz: {level:.1} dB"
+                );
             };
             run("noise", &noise);
             run("speech", &speech);
@@ -195,4 +209,35 @@ fn changing_settings_sounds_the_same() {
     compare_everywhere("slow changes", &steps, 50);
     // Shorter than a glide at 48 kHz, so new targets arrive mid-way.
     compare_everywhere("constant changes", &steps, 1);
+}
+
+#[test]
+fn a_band_back_at_zero_leaves_no_trace() {
+    const RATE: f32 = 96_000.0;
+    let flat = StripSettings {
+        high_pass_on: 0.0,
+        limiter_on: 0.0,
+        low_hz: 40.0,
+        ..StripSettings::default()
+    };
+    let bent = StripSettings {
+        low_gain_db: -18.0,
+        ..flat
+    };
+    let shared = Arc::new(SharedSettings::new(bent));
+    let mut fast = ChannelStrip::new(RATE, 1, Arc::clone(&shared)).unwrap();
+    let mut plain = ReferenceStrip::new(RATE, 1, bent);
+    let delay = fast.latency_frames();
+    let input: Vec<f32> = noise(384_000).iter().map(|s| s * 0.5).collect();
+    let (mut heard, mut before) = (input.clone(), input.clone());
+    fast.process(&mut heard[..192_000]);
+    plain.process(&mut before[..192_000]);
+    shared.store(flat);
+    plain.set(flat);
+    fast.process(&mut heard[192_000..]);
+    plain.process(&mut before[192_000..]);
+    // One second after the change, a flat strip should only delay its input.
+    let ideal = &input[288_000 - delay..384_000 - delay];
+    assert_eq!(&heard[288_000..], ideal);
+    assert!(error_db(&before[288_000..], ideal) > -80.0);
 }
