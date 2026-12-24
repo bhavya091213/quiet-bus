@@ -1,0 +1,27 @@
+[package]
+name = "quietbus-ui"
+description = "The Quietbus mixer window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quietbus-core.workspace = true
+quietbus-dsp.workspace = true
+cpu-time = "1"
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "system-tray", "unstable-winit-030"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColorSpace", "NSResponder", "NSWindow"] }
+
+[build-dependencies]
+slint-build = "~1.19"
+
+[dev-dependencies]
+png = "0.18"

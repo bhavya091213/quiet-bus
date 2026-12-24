@@ -1,0 +1,146 @@
+//! The real window, drawn into memory and pressed like a user would.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use quietbus_core::denoise::NeuralModel;
+use quietbus_ui::fake::{FakeNoise, FakePlatform};
+use quietbus_ui::mixer::Mixer;
+use quietbus_ui::DeskWindow;
+use slint::platform::{PointerEventButton, WindowEvent};
+use slint::{LogicalPosition, PhysicalSize};
+
+mod headless;
+use headless::Screen;
+
+const FRAME: Duration = Duration::from_millis(50);
+
+struct Rig {
+    screen: Screen,
+    platform: FakePlatform,
+    desk: DeskWindow,
+}
+
+fn rig() -> Rig {
+    let screen = Screen::install(PhysicalSize::new(980, 740), 1.0);
+    let platform = FakePlatform::default();
+    let mixer = Mixer::new(Box::new(platform.clone()), Arc::new(FakeNoise::default()));
+    let desk = DeskWindow::new(mixer).unwrap();
+    desk.show().unwrap();
+    let rig = Rig {
+        screen,
+        platform,
+        desk,
+    };
+    rig.draw();
+    rig
+}
+
+impl Rig {
+    /// Draws if anything changed, and says whether it did.
+    fn draw(&self) -> bool {
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 980 * 740];
+        self.screen.window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 980);
+        })
+    }
+
+    fn press(&self, x: f32, y: f32) {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            self.desk
+                .window()
+                .dispatch_event_with_result(event)
+                .unwrap();
+        }
+        self.draw();
+    }
+
+    /// Plays for a while and counts how often the window was drawn.
+    fn play(&self, frames: usize) -> usize {
+        (0..frames)
+            .filter(|_| {
+                (0..5).for_each(|_| self.platform.step());
+                self.screen.wait(FRAME);
+                self.draw()
+            })
+            .count()
+    }
+}
+
+#[test]
+fn pressing_the_window_changes_the_sound() {
+    let rig = rig();
+    // "Send my mic" and "Mix apps".
+    rig.press(316.0, 27.0);
+    rig.press(934.0, 27.0);
+    assert_eq!(rig.platform.mic_starts(), 1);
+    assert_eq!(rig.platform.captured_apps().len(), 4);
+
+    // Discord's fader near the left end, then its mute button.
+    rig.press(560.0, 68.0);
+    rig.press(944.0, 68.0);
+    // The DeepFilterNet3 line.
+    rig.press(100.0, 363.0);
+    rig.desk.with_mixer(|mixer| {
+        let discord = mixer.apps[0].strip.settings();
+        assert!(discord.output_gain_db < -20.0);
+        assert!(mixer.apps[0].strip.is_muted());
+        assert!(!mixer.mic.strip.is_muted());
+        assert_eq!(mixer.mic.noise.model, NeuralModel::DeepFilterNet3);
+    });
+}
+
+#[test]
+fn the_mic_list_switches_the_input() {
+    let rig = rig();
+    rig.desk.with_mixer(|mixer| mixer.set_mic_on(true));
+    // Open the list, then press its third line, the built-in microphone.
+    rig.press(225.0, 85.0);
+    rig.press(225.0, 171.0);
+    let route = rig.platform.last_route().unwrap();
+    assert_eq!(route.input.0, "built-in");
+}
+
+#[test]
+fn a_closed_window_keeps_the_audio_and_draws_nothing() {
+    let rig = rig();
+    rig.desk.with_mixer(|mixer| mixer.set_mic_on(true));
+    assert!(rig.play(20) > 10, "the meter should move");
+
+    let close = WindowEvent::CloseRequested;
+    rig.desk.window().dispatch_event_with_result(close).unwrap();
+    assert!(!rig.desk.window().is_visible());
+    assert!(!rig.desk.are_meters_running());
+    // This pretend window, unlike a real one, still draws what was pending.
+    rig.play(2);
+    assert_eq!(rig.play(40), 0);
+    rig.desk.with_mixer(|mixer| {
+        assert!(mixer.mic.strip.level().take() > 0.1, "audio must go on");
+    });
+    // Apps that start meanwhile are still noticed.
+    rig.platform.set_apps(&["Zoom"]);
+    rig.play(25);
+    rig.desk
+        .with_mixer(|mixer| assert!(mixer.apps.last().unwrap().is_present));
+
+    rig.desk.show().unwrap();
+    assert!(rig.play(20) > 10, "the meter should move again");
+}
+
+#[test]
+fn silence_costs_no_drawing() {
+    let rig = rig();
+    rig.desk.with_mixer(|mixer| mixer.set_mic_on(false));
+    // Let the CPU figure settle, then count: only its once-a-second update may
+    // draw.
+    rig.play(20);
+    let drawn = rig.play(100);
+    assert!(drawn <= 5, "{drawn} frames drawn in five silent seconds");
+}
