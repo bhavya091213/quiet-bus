@@ -15,7 +15,7 @@ use crate::words::{explain, APPS_REFUSED, APP_SILENT, NO_APP_CABLE};
 
 impl Mixer {
     /// Whether apps changed, or `None` when the system could not list them.
-    pub(super) fn refresh_apps(&mut self, now: Instant) -> Option<bool> {
+    pub(super) fn refresh_apps(&mut self) -> Option<bool> {
         let listed = match self.platform.audio_apps() {
             Ok(listed) => listed,
             Err(error) => {
@@ -38,7 +38,6 @@ impl Mixer {
                 if known.app != found || !known.is_present {
                     known.app = found;
                     known.is_present = true;
-                    known.strip.runner.retry_now(now);
                     changed = true;
                 }
                 continue;
@@ -116,7 +115,7 @@ impl Mixer {
                 },
             };
             let noise = Arc::clone(&self.noise);
-            let recipe = Recipe::new(StripId::App(id), &app.strip, noise, self.room.clone());
+            let recipe = Recipe::new(StripId::App(id), &app.strip, noise, None);
             match bus.add_app(source, recipe.into_factory()) {
                 Ok(stream) => app.strip.runner.opened(stream, now),
                 Err(error) => app.strip.runner.failed(refused(error), now),

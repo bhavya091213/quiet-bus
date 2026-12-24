@@ -10,6 +10,7 @@ pub(crate) const MIC_SILENT: &str = "No sound arrives from this mic. Check its m
 pub(crate) const APP_SILENT: &str = "No sound arrives. Allow audio capture in system settings.";
 pub(crate) const NO_APP_CABLE: &str = "Install a second virtual cable to mix apps.";
 pub(crate) const MIC_IS_OFF: &str = "Turn on your mic first.";
+pub(crate) const MIC_CHANGED: &str = "The mic changed while listening. Sample the room again.";
 pub(crate) const ROOM_IS_OFF: &str = "Turn on room noise removal first.";
 
 /// `refused` is what to say when the user has not allowed access.

@@ -20,7 +20,7 @@ mod store;
 mod strip;
 mod words;
 
-pub use config::{Config, MicInput, StripConfig};
+pub use config::{Config, MicInput, RoomSample, StripConfig};
 pub use mixer::Mixer;
 pub use noise::{
     needs_restart, NoNoiseRemoval, NoiseAmounts, NoiseFactory, NoiseRequest, Preset, RoomProfile,

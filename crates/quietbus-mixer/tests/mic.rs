@@ -80,14 +80,53 @@ fn without_a_choice_the_mic_follows_the_system_default() {
     let (mut mixer, _) = mixer(&computer);
     mixer.set_mic_on(true);
     assert_eq!(computer.mic_route().unwrap().input.0, "Built-in");
-    computer.change(|w| {
-        for d in &mut w.devices {
-            d.is_default = d.id.0 == "Interface";
-        }
-    });
+    computer.set_default_input("Interface");
     mixer.tick();
     assert_eq!(computer.mic_route().unwrap().input.0, "Interface");
     assert!(mixer.snapshot().mic.follows_default);
+}
+
+#[test]
+fn making_the_virtual_mic_the_default_does_not_swap_the_real_one() {
+    let computer = Computer::new();
+    computer.set_default_input("Interface");
+    let (mut mixer, _) = mixer(&computer);
+    mixer.set_mic_on(true);
+    let route = computer.mic_route();
+    assert_eq!(route.as_ref().unwrap().input.0, "Interface");
+
+    computer.set_default_input("Virtual out");
+    mixer.tick();
+    assert_eq!(computer.mic_route(), route);
+    assert_eq!(computer.mic_attempts(), 1, "the stream was not touched");
+    let mic = mixer.snapshot().mic;
+    assert!(mic.follows_default);
+    assert_eq!(mic.input.unwrap().label, "Interface, input 1");
+
+    computer.unplug("Interface");
+    mixer.tick();
+    assert_eq!(computer.mic_route(), None, "no other mic takes its place");
+    assert!(mic_problem(&mixer).starts_with("Interface, input 1 is not connected."));
+    computer.change(|w| w.devices.push(device("Interface", Direction::Input, 2)));
+    mixer.tick();
+    assert_eq!(computer.mic_route(), route);
+
+    computer.set_default_input("Built-in");
+    mixer.tick();
+    assert_eq!(computer.mic_route().unwrap().input.0, "Built-in");
+}
+
+#[test]
+fn without_any_known_default_a_real_mic_is_used() {
+    let computer = Computer::new();
+    computer.set_default_input("Virtual out");
+    let (mut mixer, _) = mixer(&computer);
+    mixer.set_mic_on(true);
+    assert_eq!(computer.mic_route().unwrap().input.0, "Built-in");
+
+    computer.change(|w| w.devices.insert(0, device("Webcam", Direction::Input, 1)));
+    mixer.tick();
+    assert_eq!(computer.mic_route().unwrap().input.0, "Built-in");
 }
 
 #[test]
@@ -270,6 +309,7 @@ fn a_learned_room_is_kept_for_the_next_stream() {
     set_noise(&mut mixer, |n| n.model = NeuralModel::RnNoise);
     assert_eq!(noise.last_request().room_profile, Some(profile));
 
+    assert_eq!(mixer.sample_room(), Ok(()));
     *noise.learned.lock().unwrap() = Some(Err("Someone was talking.".into()));
     mixer.tick();
     let mic = mixer.snapshot().mic;

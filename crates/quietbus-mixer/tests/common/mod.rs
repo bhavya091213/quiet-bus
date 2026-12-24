@@ -127,6 +127,16 @@ impl Computer {
         world.changes += 1;
     }
 
+    /// Makes this input the system's default.
+    pub fn set_default_input(&self, name: &str) {
+        self.change(|w| {
+            let inputs = w.devices.iter_mut();
+            for d in inputs.filter(|d| d.direction == Direction::Input) {
+                d.is_default = d.id.0 == name;
+            }
+        });
+    }
+
     /// Removes a device and ends its mic stream.
     pub fn unplug(&self, name: &str) {
         let id = DeviceId(name.into());

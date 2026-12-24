@@ -1,6 +1,6 @@
 //! Keeps the wanted streams running and the settings saved.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Instant;
 
 use quietbus_core::platform::{
@@ -11,13 +11,14 @@ use crate::chain::SharedRoom;
 use crate::config::{Config, MicInput, StripConfig};
 use crate::noise::{NoiseFactory, Preset};
 use crate::runner::{Failure, Runner};
-use crate::snapshot::{AppSnapshot, MicSnapshot, Room, Snapshot};
+use crate::snapshot::{AppSnapshot, MicSnapshot, Snapshot};
 use crate::store::Store;
 use crate::strip::{Strip, StripId};
-use crate::words::{APPS_REFUSED, MIC_IS_OFF, MIC_REFUSED, ROOM_IS_OFF};
+use crate::words::{APPS_REFUSED, MIC_REFUSED};
 
 mod apps;
 mod mic;
+mod room;
 
 /// The microphone and what it can be connected to.
 struct Mic {
@@ -27,6 +28,12 @@ struct Mic {
     cable: Option<VirtualCable>,
     /// Where the open stream goes.
     route: Option<MicRoute>,
+    /// The room its stream uses. Every stream gets its own, because the next one
+    /// may be for another input.
+    room: SharedRoom,
+    /// The input whose room is being sampled.
+    sampling: Option<MicInput>,
+    room_problem: Option<String>,
     /// The user has been asked for permission since turning the mic on.
     has_asked: bool,
     is_refused: bool,
@@ -58,8 +65,6 @@ pub struct Mixer {
     /// Every app seen since the start. A place never changes its app.
     apps: Vec<App>,
     bus: Runner<dyn AppBus>,
-    room: SharedRoom,
-    room_problem: Option<String>,
 }
 
 impl Mixer {
@@ -76,8 +81,6 @@ impl Mixer {
         let loaded = store.as_ref().map(Store::load);
         let can_save = loaded.as_ref().is_some_and(|l| l.can_save);
         let (config, load_problem) = loaded.map(|l| (l.config, l.problem)).unwrap_or_default();
-        let room = SharedRoom::default();
-        *room.lock().unwrap_or_else(PoisonError::into_inner) = config.room_profile.clone();
         let mut mixer = Self {
             platform,
             noise,
@@ -95,13 +98,14 @@ impl Mixer {
                 default_input: None,
                 cable: None,
                 route: None,
+                room: SharedRoom::default(),
+                sampling: None,
+                room_problem: None,
                 has_asked: false,
                 is_refused: false,
             },
             apps: Vec::new(),
             bus: Runner::default(),
-            room,
-            room_problem: None,
             config,
         };
         mixer.tick();
@@ -142,11 +146,18 @@ impl Mixer {
             return false;
         }
         let devices = self.refresh_devices(now);
-        let apps = self.refresh_apps(now);
+        let apps = self.refresh_apps();
+        let changed = devices == Some(true) || apps == Some(true);
+        if changed {
+            // One app leaving can be all another was waiting for.
+            for app in &mut self.apps {
+                app.strip.runner.retry_now(now);
+            }
+        }
         // The number is read before the lists, so a change in between is seen
         // on the next tick.
         self.seen_changes = (devices.is_some() && apps.is_some()).then_some(changes);
-        devices == Some(true) || apps == Some(true)
+        changed
     }
 
     /// Whether devices changed, or `None` when the system could not list them.
@@ -166,7 +177,12 @@ impl Mixer {
         if !recovered && devices == self.devices && cable == self.mic.cable {
             return Some(false);
         }
-        self.mic.list_inputs(&devices, cable);
+        let last_default = self.config.last_default_input.as_ref();
+        let default = self.mic.list_inputs(&devices, cable, last_default);
+        if default.is_some() && default != self.config.last_default_input {
+            self.config.last_default_input = default;
+            self.has_unsaved = true;
+        }
         self.devices = devices;
         self.mic.strip.runner.retry_now(now);
         self.bus.retry_now(now);
@@ -192,11 +208,12 @@ impl Mixer {
     }
 
     /// Replaces the settings of a strip. Illegal numbers are corrected. Audio
-    /// keeps running unless the noise model or its compute target changes.
+    /// keeps running unless the noise model or its compute target changes. The
+    /// room profile stays off for apps: only the mic's room can be learned.
     ///
     /// Returns false for an app that never ran.
     pub fn change_strip(&mut self, id: &StripId, config: StripConfig) -> bool {
-        let config = config.sanitised();
+        let config = config.sanitised(id);
         let strip = match id {
             StripId::Mic => Some(&mut self.mic.strip),
             StripId::App(id) => {
@@ -240,36 +257,6 @@ impl Mixer {
         match preset.apply(config.noise, self.noise.as_ref()) {
             Some(noise) => self.change_strip(&StripId::Mic, StripConfig { noise, ..config }),
             None => false,
-        }
-    }
-
-    /// Learns what the room sounds like. The user should stay quiet until
-    /// [`MicSnapshot::room`] is ready.
-    ///
-    /// # Errors
-    /// Says in plain words why it cannot listen now.
-    pub fn sample_room(&mut self) -> Result<(), String> {
-        if self.mic.strip.runner.stream().is_none() {
-            return Err(MIC_IS_OFF.into());
-        }
-        if !self.mic.strip.config().noise.room_profile {
-            return Err(ROOM_IS_OFF.into());
-        }
-        self.room_problem = None;
-        self.noise.start_learning()
-    }
-
-    fn collect_learned(&mut self) {
-        match self.noise.take_learned() {
-            Some(Ok(profile)) => {
-                // A stream rebuilt from now on starts with the new room.
-                *self.room.lock().unwrap_or_else(PoisonError::into_inner) = Some(profile.clone());
-                self.config.room_profile = Some(profile);
-                self.room_problem = None;
-                self.has_unsaved = true;
-            }
-            Some(Err(problem)) => self.room_problem = Some(problem),
-            None => {}
         }
     }
 
@@ -344,8 +331,6 @@ impl Mixer {
 
     fn mic_snapshot(&self) -> MicSnapshot {
         let noise = self.mic.strip.config().noise;
-        let is_open = self.mic.strip.runner.stream().is_some();
-        let progress = self.noise.learning_progress().filter(|_| is_open);
         let matches = |p: &Preset| p.apply(noise, self.noise.as_ref()) == Some(noise);
         MicSnapshot {
             strip: self
@@ -358,12 +343,8 @@ impl Mixer {
             follows_default: self.config.mic_input.is_none(),
             virtual_mic: self.mic.cable.as_ref().map(|c| c.recording.name.clone()),
             preset: Preset::ALL.into_iter().find(matches),
-            room: match (progress, &self.config.room_profile) {
-                (Some(progress), _) => Room::Listening(progress),
-                (None, Some(_)) => Room::Ready,
-                (None, None) => Room::Missing,
-            },
-            room_problem: self.room_problem.clone(),
+            room: self.room(),
+            room_problem: self.mic.room_problem.clone(),
         }
     }
 

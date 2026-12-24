@@ -23,7 +23,7 @@ pub(crate) struct Recipe {
     id: StripId,
     settings: DenoiseSettings,
     noise: Arc<dyn NoiseFactory>,
-    room: SharedRoom,
+    room: Option<SharedRoom>,
     shared: Arc<SharedSettings>,
     amounts: Arc<NoiseAmounts>,
     level: Arc<Level>,
@@ -31,12 +31,13 @@ pub(crate) struct Recipe {
 }
 
 impl Recipe {
-    /// Call it while the strip has no stream.
+    /// Call it while the strip has no stream. `room` is for the mic only: no
+    /// room is learned from an app.
     pub(crate) fn new(
         id: StripId,
         strip: &Strip,
         noise: Arc<dyn NoiseFactory>,
-        room: SharedRoom,
+        room: Option<SharedRoom>,
     ) -> Self {
         // The meter must not show what the last stream left behind.
         strip.level.set(0.0);
@@ -113,9 +114,10 @@ impl Recipe {
         if !self.settings.room_profile && self.settings.model == NeuralModel::None {
             return Ok(None);
         }
-        let room = self.room.lock().unwrap_or_else(PoisonError::into_inner);
-        let room_profile = room.clone();
-        drop(room);
+        let room_profile = self.room.as_ref().and_then(|room| {
+            let room = room.lock().unwrap_or_else(PoisonError::into_inner);
+            room.clone()
+        });
         let built = self.noise.build(NoiseRequest {
             strip: self.id.clone(),
             channel,

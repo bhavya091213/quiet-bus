@@ -82,6 +82,33 @@ fn one_app_that_cannot_be_captured_leaves_the_others_alone() {
 }
 
 #[test]
+fn a_refused_app_is_tried_again_when_anything_changes() {
+    let changes: [fn(&Computer); 2] = [
+        |computer| computer.change(|w| w.apps.retain(|a| a.name != "Discord")),
+        |computer| computer.change(|w| w.devices.push(device("Headset", Direction::Output, 2))),
+    ];
+    for change in changes {
+        let computer = Computer::new();
+        let full = PlatformError::Unsupported("more than 32 apps at once".into());
+        computer.world().app_error = Some((app("Spotify").id, full));
+        let (mut mixer, _) = mixer(&computer);
+        mixer.set_apps_on(true);
+        assert!(matches!(
+            condition(&mixer, "Spotify"),
+            Condition::Problem(_)
+        ));
+
+        computer.world().app_error = None;
+        let far_later = Instant::now() + Duration::from_secs(3_600);
+        mixer.tick_at(far_later);
+        assert!(!computer.is_open(&captured("Spotify")), "nothing changed");
+        change(&computer);
+        mixer.tick_at(far_later);
+        assert_eq!(condition(&mixer, "Spotify"), Condition::Running);
+    }
+}
+
+#[test]
 fn a_lost_output_is_reported_once_and_reopened() {
     let computer = Computer::new();
     let (mut mixer, _) = mixer(&computer);

@@ -69,7 +69,9 @@ pub struct NoiseRequest {
     pub settings: DenoiseSettings,
     /// Live amounts. They replace the ones in `settings`.
     pub amounts: Arc<NoiseAmounts>,
-    /// The learned room, if there is one.
+    /// The room learned through this strip's input. `None` for every app, and
+    /// for an input that was not sampled: another input's room must not be used,
+    /// because it holds the noise level of that mic.
     pub room_profile: Option<RoomProfile>,
 }
 
@@ -92,7 +94,8 @@ pub trait NoiseFactory: Send + Sync {
     /// noise removal and shows the reason.
     fn build(&self, request: NoiseRequest) -> Result<Option<Box<dyn Denoiser>>, String>;
 
-    /// Starts learning the room from the mic strip built last.
+    /// Starts learning the room from the mic strip built last, and forgets any
+    /// earlier attempt.
     ///
     /// # Errors
     /// Says in plain words why it cannot listen now.

@@ -7,11 +7,12 @@
 use std::collections::BTreeMap;
 
 use quietbus_core::denoise::{ComputeTarget, DenoiseSettings, NeuralModel};
-use quietbus_core::platform::{DeviceId, OutputTarget};
+use quietbus_core::platform::{AppId, DeviceId, OutputTarget};
 use quietbus_dsp::StripSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::noise::{sanitised, RoomProfile};
+use crate::strip::StripId;
 
 /// One mic input the user can pick: a device and one of its channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,11 +76,17 @@ impl StripConfig {
         }
     }
 
-    pub(crate) fn sanitised(self) -> Self {
+    /// A copy with legal numbers. An app has no room to learn, so its room
+    /// profile stays off.
+    pub(crate) fn sanitised(self, id: &StripId) -> Self {
+        let noise = sanitised(self.noise);
         Self {
             sound: self.sound.sanitised(),
             eq_on: self.eq_on,
-            noise: sanitised(self.noise),
+            noise: DenoiseSettings {
+                room_profile: noise.room_profile && *id == StripId::Mic,
+                ..noise
+            },
         }
     }
 
@@ -98,6 +105,16 @@ impl StripConfig {
     }
 }
 
+/// A learned room and the input it was learned through. It holds that mic's
+/// noise level, so it fits no other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoomSample {
+    /// The input.
+    pub input: MicInput,
+    /// What was learned.
+    pub profile: RoomProfile,
+}
+
 /// Everything that is saved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -106,6 +123,9 @@ pub struct Config {
     pub mic_on: bool,
     /// The chosen input. `None` follows the system's default.
     pub mic_input: Option<MicInput>,
+    /// The newest system default that was a real mic. It stays in use while the
+    /// virtual mic is the default.
+    pub last_default_input: Option<MicInput>,
     /// The mic strip.
     pub mic: StripConfig,
     /// Whether apps are mixed.
@@ -115,8 +135,8 @@ pub struct Config {
     pub output: OutputTarget,
     /// Strips the user has changed, by [`AppId`](quietbus_core::platform::AppId).
     pub apps: BTreeMap<String, StripConfig>,
-    /// The learned room.
-    pub room_profile: Option<RoomProfile>,
+    /// The learned rooms, one for each input that was sampled.
+    pub rooms: Vec<RoomSample>,
 }
 
 impl Default for Config {
@@ -124,11 +144,12 @@ impl Default for Config {
         Self {
             mic_on: false,
             mic_input: None,
+            last_default_input: None,
             mic: StripConfig::for_mic(),
             apps_on: false,
             output: OutputTarget::SystemDefault,
             apps: BTreeMap::new(),
-            room_profile: None,
+            rooms: Vec::new(),
         }
     }
 }
@@ -136,12 +157,26 @@ impl Default for Config {
 impl Config {
     /// A copy in which every number is legal, whatever the file said.
     pub(crate) fn sanitised(self) -> Self {
-        let apps = self.apps.into_iter();
+        let app = |(id, strip): (String, StripConfig)| {
+            let strip = strip.sanitised(&StripId::App(AppId(id.clone())));
+            (id, strip)
+        };
         Self {
-            mic: self.mic.sanitised(),
-            apps: apps.map(|(id, strip)| (id, strip.sanitised())).collect(),
+            mic: self.mic.sanitised(&StripId::Mic),
+            apps: self.apps.into_iter().map(app).collect(),
             ..self
         }
+    }
+
+    pub(crate) fn room_of(&self, device: &DeviceId, channel: u16) -> Option<&RoomProfile> {
+        let is_it = |s: &&RoomSample| s.input.device == *device && s.input.channel == channel;
+        self.rooms.iter().find(is_it).map(|s| &s.profile)
+    }
+
+    /// Replaces what was learned through this input before.
+    pub(crate) fn keep_room(&mut self, input: MicInput, profile: RoomProfile) {
+        self.rooms.retain(|s| !s.input.is_same_input(&input));
+        self.rooms.push(RoomSample { input, profile });
     }
 }
 

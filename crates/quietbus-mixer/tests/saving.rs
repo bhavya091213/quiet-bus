@@ -35,6 +35,7 @@ fn a_restart_restores_everything_and_starts_what_was_on() {
         mixer.set_output(output.clone());
         mixer.set_mic_on(true);
         mixer.set_apps_on(true);
+        assert_eq!(mixer.sample_room(), Ok(()));
         *noise.learned.lock().unwrap() = Some(Ok(profile.clone()));
         mixer.tick();
     }
@@ -56,6 +57,21 @@ fn a_restart_restores_everything_and_starts_what_was_on() {
         app_strip(&mixer, "Spotify").unwrap().strip.config,
         StripConfig::for_app()
     );
+}
+
+#[test]
+fn the_last_real_default_mic_survives_a_restart() {
+    let folder = new_folder();
+    let computer = Computer::new();
+    {
+        let (mut mixer, _) = saving_mixer(&computer, &folder);
+        mixer.set_mic_on(true);
+        computer.set_default_input("Interface");
+        mixer.tick();
+    }
+    computer.set_default_input("Virtual out");
+    let (_mixer, _) = saving_mixer(&computer, &folder);
+    assert_eq!(computer.mic_route().unwrap().input.0, "Interface");
 }
 
 #[test]
@@ -107,6 +123,8 @@ fn a_file_that_cannot_be_read_is_never_replaced() {
 fn a_failed_save_is_reported_and_tried_again() {
     let folder = new_folder().join("inner");
     let (mut mixer, _) = saving_mixer(&Computer::new(), &folder);
+    // The first run already saved which mic is the default.
+    fs::rename(&folder, folder.with_extension("first")).unwrap();
     fs::write(&folder, "a file where the folder should be").unwrap();
     mixer.set_mic_on(true);
     mixer.tick();
