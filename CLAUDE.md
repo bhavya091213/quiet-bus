@@ -2,6 +2,7 @@
 
 Light, real-time audio mixer for macOS and Windows. Rust workspace.
 Read `docs/DECISIONS.md` before proposing architecture.
+For anything that runs on a Mac, also follow `docs/MACOS.md`.
 
 ## Who owns what
 - Windows session: `crates/quietbus-windows/`. Brief in `docs/WINDOWS.md`.

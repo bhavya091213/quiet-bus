@@ -61,6 +61,10 @@ We found no evidence that a GPU helps a single voice in 10 ms blocks, and a game
 competes for the same GPU. **Measure** it under a real game load before
 recommending it to anyone.
 
+On Macs the accelerator is the Neural Engine or the GPU through Metal. Work on
+the macOS backend, the neural models, the room profile and the UI must follow
+the measured plan in [MACOS.md](MACOS.md).
+
 ## Virtual mic
 
 - **macOS:** our own small driver built on [libASPL](https://github.com/gavv/libASPL)
