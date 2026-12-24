@@ -241,3 +241,59 @@ fn a_band_back_at_zero_leaves_no_trace() {
     assert_eq!(&heard[288_000..], ideal);
     assert!(error_db(&before[288_000..], ideal) > -80.0);
 }
+
+/// A sine at 1 kHz whose level changes at the given frames.
+fn stepped_sine(levels: &[(usize, f32)]) -> Vec<f32> {
+    let mut phase = 0;
+    levels
+        .iter()
+        .flat_map(|(frames, level)| std::iter::repeat_n(*level, *frames))
+        .map(|level| {
+            phase += 1;
+            level * (2.0 * PI * 1_000.0 * phase as f32 / 48_000.0).sin()
+        })
+        .collect()
+}
+
+/// Lowers the ceiling at `change` and compares the 100 ms that follow, so a
+/// short fault is not hidden by seconds of matching audio.
+fn after_lower_ceiling(input: &[f32], change: usize, ceiling_db: f32) -> f64 {
+    const RATE: f32 = 48_000.0;
+    let before = StripSettings {
+        high_pass_on: 0.0,
+        ..StripSettings::default()
+    };
+    let after = StripSettings {
+        limiter_ceiling_db: ceiling_db,
+        ..before
+    };
+    let shared = Arc::new(SharedSettings::new(before));
+    let mut fast = ChannelStrip::new(RATE, 1, Arc::clone(&shared)).unwrap();
+    let mut plain = ReferenceStrip::new(RATE, 1, before);
+    let (mut heard, mut expected) = (input.to_vec(), input.to_vec());
+    fast.process(&mut heard[..change]);
+    plain.process(&mut expected[..change]);
+    shared.store(after);
+    plain.set(after);
+    fast.process(&mut heard[change..]);
+    plain.process(&mut expected[change..]);
+    let window = change..change + 4_800;
+    error_db(&heard[window.clone()], &expected[window])
+}
+
+#[test]
+fn an_idle_limiter_forgets_old_peaks_before_its_ceiling_drops() {
+    // A pop, then audio just under the ceiling until the limiter goes idle.
+    for (quiet, ceiling_db) in [(0.01, -30.0), (0.05, -20.0)] {
+        let input = stepped_sine(&[(4_800, 1.5), (96_000, 0.85), (60_000, quiet)]);
+        let level = after_lower_ceiling(&input, 148_800, ceiling_db);
+        assert!(level < CHANGING_LIMIT_DB, "to {ceiling_db} dB: {level:.1}");
+    }
+}
+
+#[test]
+fn an_idle_limiter_sees_peaks_still_in_its_delay_when_the_ceiling_drops() {
+    let input = stepped_sine(&[(47_990, 0.85), (12_000, 0.02)]);
+    let level = after_lower_ceiling(&input, 48_000, -20.0);
+    assert!(level < CHANGING_LIMIT_DB, "{level:.1}");
+}

@@ -83,8 +83,9 @@ impl Limiter {
         // Shorter than the delay, so a part never needs its own output.
         for part in block.chunks_mut(MAX_BLOCK.min(self.window - 1)) {
             let peaks = frame_peaks(part);
-            let was_settled = self.settled_frames == self.window && !self.ceiling_db.is_moving();
-            if was_settled && peaks.iter().all(|peak| *peak <= self.ceiling) {
+            let was_settled = self.settled_frames == self.window;
+            let can_idle = was_settled && !self.ceiling_db.is_moving();
+            if can_idle && peaks.iter().all(|peak| *peak <= self.ceiling) {
                 // Nothing in the window needs limiting: only delay it.
                 self.delay_part(part);
                 if self.held != 1.0 {
@@ -93,6 +94,7 @@ impl Limiter {
                     }
                 }
             } else {
+                // Also when only the ceiling moves: the stored peaks are old.
                 if was_settled {
                     self.wake::<C>();
                 }
