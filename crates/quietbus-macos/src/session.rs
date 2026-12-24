@@ -27,7 +27,7 @@ use crate::{devices, hal};
 /// Device buffer we ask for, in frames at 48 kHz.
 const BUFFER_FRAMES: f64 = 64.0;
 /// Room for callbacks that run late, on top of half an input block.
-const JITTER_MS: f64 = 1.0;
+pub const JITTER_MS: f64 = 1.0;
 /// How long a device may take to change its sample rate.
 const RATE_CHANGE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -40,7 +40,7 @@ pub struct End {
 }
 
 impl End {
-    fn read(id: &DeviceId, side: Direction) -> Result<Self, PlatformError> {
+    pub fn read(id: &DeviceId, side: Direction) -> Result<Self, PlatformError> {
         let object = devices::find(id)?;
         let channels = devices::channels(object, side)?;
         if channels == 0 {
@@ -171,7 +171,7 @@ fn use_mic_rate(output: End) -> Result<(), PlatformError> {
 
 /// Asks for a small buffer and returns the size the device settled on. The
 /// setting belongs to this program; other apps keep their own.
-fn shrink_buffer(end: End) -> Result<u32, PlatformError> {
+pub fn shrink_buffer(end: End) -> Result<u32, PlatformError> {
     let size = hal::global(kAudioDevicePropertyBufferFrameSize);
     let range = hal::get(
         end.object,
@@ -196,7 +196,7 @@ fn buffer_frames(rate: f64, range: AudioValueRange) -> u32 {
 }
 
 /// Delay the device reports for itself, without its buffer.
-fn hardware_delay_ms(end: End, direction: Direction) -> f64 {
+pub fn hardware_delay_ms(end: End, direction: Direction) -> f64 {
     let scope = devices::scope(direction);
     let frames = |object, selector| {
         // Many devices leave these out, which means zero.
@@ -214,31 +214,32 @@ fn hardware_delay_ms(end: End, direction: Direction) -> f64 {
 
 /// Reports anything that could make the session wrong.
 fn watch_ends(ends: Ends, events: &Sender<Event>) -> Result<Vec<Listener>, PlatformError> {
-    let sides = [
-        (ends.input.object, Direction::Input),
-        (ends.output.object, Direction::Output),
-    ];
-    sides
-        .into_iter()
-        .flat_map(|(object, direction)| {
-            [
-                hal::global(kAudioDevicePropertyDeviceIsAlive),
-                hal::global(kAudioDevicePropertyNominalSampleRate),
-                hal::scoped(
-                    kAudioDevicePropertyStreamConfiguration,
-                    devices::scope(direction),
-                ),
-            ]
-            .map(|address| (object, address))
+    let mut listeners = watch_end(ends.input.object, Direction::Input, events)?;
+    listeners.extend(watch_end(ends.output.object, Direction::Output, events)?);
+    Ok(listeners)
+}
+
+/// Reports when one side of a device changes or disappears.
+pub fn watch_end(
+    object: AudioObjectID,
+    direction: Direction,
+    events: &Sender<Event>,
+) -> Result<Vec<Listener>, PlatformError> {
+    let scope = devices::scope(direction);
+    [
+        hal::global(kAudioDevicePropertyDeviceIsAlive),
+        hal::global(kAudioDevicePropertyNominalSampleRate),
+        hal::scoped(kAudioDevicePropertyStreamConfiguration, scope),
+    ]
+    .into_iter()
+    .map(|address| {
+        let events = events.clone();
+        Listener::new(object, address, move || {
+            // A closed channel means the stream is already stopping.
+            let _ = events.send(Event::DeviceChanged);
         })
-        .map(|(object, address)| {
-            let events = events.clone();
-            Listener::new(object, address, move || {
-                // A closed channel means the stream is already stopping.
-                let _ = events.send(Event::DeviceChanged);
-            })
-        })
-        .collect()
+    })
+    .collect()
 }
 
 #[cfg(test)]

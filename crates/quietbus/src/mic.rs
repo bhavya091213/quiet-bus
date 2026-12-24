@@ -1,12 +1,13 @@
 //! Runs the mic path from the command line.
 
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
 use quietbus_core::mic_chain::MicChain;
 use quietbus_core::platform::{
-    DeviceId, Direction, MicRoute, Platform, PlatformError, ProcessorFactory, StreamState,
+    ActiveStream, DeviceId, Direction, MicRoute, Platform, PlatformError, ProcessorFactory,
+    StreamState,
 };
 use quietbus_core::processor::BlockProcessor;
 use quietbus_dsp::{SharedSettings, StripSettings};
@@ -32,13 +33,7 @@ pub fn run(platform: &impl Platform, choice: &MicChoice) -> Result<(), String> {
         })
         .ok_or("that microphone was not found; run quietbus to list them")?;
 
-    let (stop, stopped) = channel();
-    ctrlc::set_handler(move || {
-        // Fails only when the program is already leaving.
-        let _ = stop.send(());
-    })
-    .map_err(|error| error.to_string())?;
-
+    let stopped = on_ctrl_c()?;
     let route = MicRoute {
         input: input.id.clone(),
         input_channel: choice.channel,
@@ -51,6 +46,27 @@ pub fn run(platform: &impl Platform, choice: &MicChoice) -> Result<(), String> {
         u32::from(choice.channel) + 1,
         cable.recording.name
     );
+    report_until_stopped(stream.as_ref(), &stopped, "is the mic muted?")
+}
+
+/// Receives a message when the user presses Ctrl-C.
+pub fn on_ctrl_c() -> Result<Receiver<()>, String> {
+    let (stop, stopped) = channel();
+    ctrlc::set_handler(move || {
+        // Fails only when the program is already leaving.
+        let _ = stop.send(());
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(stopped)
+}
+
+/// Prints the stream's health until Ctrl-C or until it ends on its own.
+/// `silence` says what to check when only zeros arrive.
+pub fn report_until_stopped(
+    stream: &dyn ActiveStream,
+    stopped: &Receiver<()>,
+    silence: &str,
+) -> Result<(), String> {
     loop {
         let finished = match stopped.recv_timeout(REPORT_INTERVAL) {
             Err(RecvTimeoutError::Timeout) => false,
@@ -65,7 +81,7 @@ pub fn run(platform: &impl Platform, choice: &MicChoice) -> Result<(), String> {
             StreamState::Ended(error) => return Err(format!("{error} ({numbers})")),
             StreamState::Starting => println!("starting"),
             StreamState::Running => println!("{numbers}"),
-            StreamState::NoSignal => println!("{numbers}, only silence: is the mic muted?"),
+            StreamState::NoSignal => println!("{numbers}, only silence: {silence}"),
         }
         if finished {
             return Ok(());

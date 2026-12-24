@@ -3,7 +3,9 @@
 pub const USAGE: &str = "\
 usage: quietbus                                    list devices and apps
        quietbus mic [--input ID] [--channel N]     run the mic until Ctrl-C
+       quietbus app NAME                           limit loud pops from one app
 
+  NAME          app name or id from the list; the app must be running
   --input ID    device id from the list (default: the system's input)
   --channel N   jack to use, counting from 1 (default: 1)";
 
@@ -12,6 +14,8 @@ usage: quietbus                                    list devices and apps
 pub enum Command {
     Report,
     Mic(MicChoice),
+    /// Name or id of the app to limit.
+    App(String),
     Help,
 }
 
@@ -29,6 +33,13 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         None => Ok(Command::Report),
         Some("help" | "--help" | "-h") => Ok(Command::Help),
         Some("mic") => parse_mic(args).map(Command::Mic),
+        Some("app") => match (args.next(), args.next()) {
+            (Some(app), None) => Ok(Command::App(app)),
+            (None, _) => Err("app needs a name or id".into()),
+            (_, Some(extra)) => Err(format!(
+                "unexpected '{extra}'; put a name with spaces in quotes"
+            )),
+        },
         Some(other) => Err(format!("unknown command '{other}'")),
     }
 }
@@ -72,6 +83,13 @@ mod tests {
                 channel: 1,
             }))
         );
+    }
+
+    #[test]
+    fn reads_one_app() {
+        assert_eq!(parsed("app Music"), Ok(Command::App("Music".into())));
+        assert!(parsed("app").is_err());
+        assert!(parsed("app Some Name").is_err());
     }
 
     #[test]

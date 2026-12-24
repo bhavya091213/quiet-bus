@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use quietbus_core::mic_chain::MicChain;
-use quietbus_core::platform::{Direction, MicRoute, Platform, StreamState};
-use quietbus_dsp::{SharedSettings, StripSettings};
+use quietbus_core::platform::{
+    AppId, AppSource, Direction, MicRoute, OutputTarget, Platform, ProcessorFactory, StreamState,
+};
+use quietbus_dsp::{ChannelStrip, SharedSettings, StripSettings};
 use quietbus_macos::MacPlatform;
 
 #[test]
@@ -57,4 +59,30 @@ fn the_mic_path_runs_without_dropouts() {
     assert_eq!(stream.state(), StreamState::Running);
     assert_eq!(stats.dropouts, settled.dropouts);
     assert!(stats.latency_ms < 10.0);
+}
+
+/// Captures one app for five seconds, mutes it and plays the limited copy.
+/// Start sound in the app first. Needs permission to record system audio:
+/// `QUIETBUS_TEST_APP=com.apple.Music cargo test -p quietbus-macos --release --test hardware -- --ignored --nocapture an_app`
+#[test]
+#[ignore = "captures a real app and plays sound"]
+fn an_app_runs_through_the_mix() {
+    let app = std::env::var("QUIETBUS_TEST_APP").expect("QUIETBUS_TEST_APP is not set");
+    let strip = || -> ProcessorFactory {
+        let settings = Arc::new(SharedSettings::new(StripSettings::default()));
+        Box::new(move |format| {
+            let strip = ChannelStrip::new(format.sample_rate, 2, Arc::clone(&settings));
+            Ok(Box::new(strip.unwrap()))
+        })
+    };
+    let mut bus = MacPlatform
+        .open_app_bus(OutputTarget::SystemDefault, strip())
+        .unwrap();
+    let stream = bus.add_app(AppSource::App(AppId(app)), strip()).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let settled = stream.stats();
+    std::thread::sleep(Duration::from_secs(4));
+    println!("{:?} {:?}", stream.state(), stream.stats());
+    assert_eq!(stream.state(), StreamState::Running);
+    assert_eq!(stream.stats().dropouts, settled.dropouts);
 }

@@ -15,7 +15,7 @@ use super::*;
 struct CountingAllocator;
 
 thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    pub static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: every call is forwarded unchanged to the system allocator.
@@ -43,7 +43,7 @@ struct TwoStreams {
 }
 
 /// Calls `callback` with streams given as channel count and samples.
-fn call(callback: &mut impl IoCallback, streams: [(u32, &mut [f32]); 2], time: Option<f64>) {
+pub fn call(callback: &mut impl IoCallback, streams: [(u32, &mut [f32]); 2], time: Option<f64>) {
     let mut list = TwoStreams {
         count: 2,
         buffers: streams.map(|(channels, samples)| AudioBuffer {
@@ -63,7 +63,7 @@ fn call(callback: &mut impl IoCallback, streams: [(u32, &mut [f32]); 2], time: O
 }
 
 /// Makes the processor's effect visible.
-struct Double;
+pub struct Double;
 impl BlockProcessor for Double {
     fn process(&mut self, block: &mut [f32]) {
         block.iter_mut().for_each(|s| *s *= 2.0);

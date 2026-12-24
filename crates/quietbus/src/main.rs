@@ -1,7 +1,10 @@
-//! `quietbus`: lists this computer's audio devices and runs the mic path.
+//! `quietbus`: lists this computer's audio devices, runs the mic path
+//! and limits an app.
 
 use std::process::ExitCode;
 
+#[cfg(any(target_os = "macos", windows))]
+mod app;
 #[cfg(any(target_os = "macos", windows, test))]
 mod args;
 #[cfg(any(target_os = "macos", windows))]
@@ -20,6 +23,7 @@ fn main() -> ExitCode {
     let result = match args::parse(std::env::args().skip(1)) {
         Ok(args::Command::Report) => report(&CurrentPlatform).map_err(|e| e.to_string()),
         Ok(args::Command::Mic(choice)) => mic::run(&CurrentPlatform, &choice),
+        Ok(args::Command::App(app)) => app::run(&CurrentPlatform, &app),
         Ok(args::Command::Help) => {
             println!("{}", args::USAGE);
             Ok(())

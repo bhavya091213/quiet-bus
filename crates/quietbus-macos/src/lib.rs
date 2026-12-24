@@ -1,6 +1,9 @@
 //! macOS backend, built on Core Audio. Empty on other systems.
 #![cfg(target_os = "macos")]
 
+mod app_bus;
+mod app_io;
+mod app_stream;
 mod apps;
 mod devices;
 mod hal;
@@ -9,7 +12,9 @@ mod mic;
 mod mic_io;
 mod permission;
 mod session;
+mod tap;
 mod watch;
+mod watchdog;
 
 use quietbus_core::platform::{
     ActiveStream, AppAudioMethod, AppBus, AudioApp, Device, MicPermission, MicRoute, OutputTarget,
@@ -64,9 +69,9 @@ impl Platform for MacPlatform {
 
     fn open_app_bus(
         &self,
-        _output: OutputTarget,
-        _master: ProcessorFactory,
+        output: OutputTarget,
+        master: ProcessorFactory,
     ) -> Result<Box<dyn AppBus>, PlatformError> {
-        Err(PlatformError::NotImplemented("app audio"))
+        app_bus::open(output, self.virtual_mic()?, master)
     }
 }

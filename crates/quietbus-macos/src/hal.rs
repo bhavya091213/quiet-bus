@@ -29,6 +29,8 @@ unsafe impl Plain for u32 {}
 unsafe impl Plain for i32 {}
 // SAFETY: as above.
 unsafe impl Plain for f64 {}
+// SAFETY: two integers without padding.
+unsafe impl Plain for [u32; 2] {}
 // SAFETY: two floats without padding.
 unsafe impl Plain for AudioValueRange {}
 

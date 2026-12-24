@@ -20,8 +20,8 @@ use crate::session::{Ends, Session};
 /// Catches what no notification reports, such as a restarted audio service.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const PERMISSION_INTERVAL: Duration = Duration::from_millis(200);
-const REOPEN_ATTEMPTS: usize = 5;
-const REOPEN_INTERVAL: Duration = Duration::from_millis(200);
+pub const REOPEN_ATTEMPTS: usize = 5;
+pub const REOPEN_INTERVAL: Duration = Duration::from_millis(200);
 /// Exact zeros for this long mean a muted or blocked mic. Real ones have noise.
 const SILENCE_SECONDS: f64 = 2.0;
 /// More restarts than this within the window means another app fights us.
@@ -287,24 +287,28 @@ impl Control {
         }
     }
 
-    /// Waits for news. One device change sends several events, so it takes all
-    /// that are there.
     fn stopped(&self, wait: Duration) -> bool {
-        match self.inbox.recv_timeout(wait) {
-            Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => true,
-            Ok(Event::DeviceChanged) | Err(RecvTimeoutError::Timeout) => {
-                self.inbox.try_iter().any(|e| matches!(e, Event::Stop))
-            }
+        stopped(&self.inbox, wait)
+    }
+}
+
+/// Waits for news. One device change sends several events, so it takes all that
+/// are there.
+pub fn stopped(inbox: &Receiver<Event>, wait: Duration) -> bool {
+    match inbox.recv_timeout(wait) {
+        Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => true,
+        Ok(Event::DeviceChanged) | Err(RecvTimeoutError::Timeout) => {
+            inbox.try_iter().any(|e| matches!(e, Event::Stop))
         }
     }
 }
 
 /// Gives up when another app keeps changing the device back.
 #[derive(Default)]
-struct RestartLimit(VecDeque<Instant>);
+pub struct RestartLimit(VecDeque<Instant>);
 
 impl RestartLimit {
-    fn record(&mut self, now: Instant) -> Result<(), PlatformError> {
+    pub fn record(&mut self, now: Instant) -> Result<(), PlatformError> {
         self.0
             .retain(|then| now.duration_since(*then) < RESTART_WINDOW);
         self.0.push_back(now);

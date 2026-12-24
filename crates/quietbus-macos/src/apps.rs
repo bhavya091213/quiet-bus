@@ -22,6 +22,21 @@ pub fn list() -> Result<Vec<AudioApp>, PlatformError> {
     Ok(group(processes.into_iter().filter_map(describe)))
 }
 
+/// The audio processes of one app right now, and whether any is playing.
+pub fn processes_of(app: &AppId) -> Result<(Vec<AudioObjectID>, bool), PlatformError> {
+    let address = hal::global(kAudioHardwarePropertyProcessObjectList);
+    let found: Vec<_> = hal::get_ids(hal::SYSTEM, address)?
+        .into_iter()
+        .filter_map(|process| Some((process, describe(process)?)))
+        .filter(|(_, description)| description.id == *app)
+        .collect();
+    let playing = found.iter().any(|(_, description)| description.is_playing);
+    Ok((
+        found.into_iter().map(|(process, _)| process).collect(),
+        playing,
+    ))
+}
+
 /// Joins an app's processes: a browser plays from a helper, for example.
 fn group(processes: impl Iterator<Item = AudioApp>) -> Vec<AudioApp> {
     let mut apps = BTreeMap::<String, AudioApp>::new();

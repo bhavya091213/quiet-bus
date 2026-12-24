@@ -21,15 +21,15 @@ pub struct Health {
 
 /// Notices blocks the system never delivered, such as after an overload.
 #[derive(Debug, Default)]
-struct SkipDetector {
+pub struct SkipDetector {
     expected: Option<f64>,
 }
 
 impl SkipDetector {
-    fn check(&mut self, time: Option<f64>, frames: usize, health: &Health) {
+    pub fn check(&mut self, time: Option<f64>, frames: usize, skips: &AtomicU64) {
         let skipped = matches!((time, self.expected), (Some(t), Some(e)) if (t - e).abs() >= 1.0);
         if skipped {
-            health.skips.fetch_add(1, Ordering::Relaxed);
+            skips.fetch_add(1, Ordering::Relaxed);
         }
         self.expected = time.map(|t| t + frames as f64);
     }
@@ -65,7 +65,7 @@ impl IoCallback for MicInput {
                 continue;
             }
             let frames = samples.len() / channels;
-            self.skips.check(time, frames, &self.health);
+            self.skips.check(time, frames, &self.health.skips);
             let mut silent = true;
             for block in samples.chunks(self.mono.len() * channels) {
                 let mut filled = 0;
@@ -124,7 +124,7 @@ impl IoCallback for MicOutput {
             .map(|(channels, samples)| samples.len() / channels)
             .max()
             .unwrap_or(0);
-        self.skips.check(time, frames, &self.health);
+        self.skips.check(time, frames, &self.health.skips);
         let mut done = 0;
         while done < frames {
             let count = (frames - done).min(self.mono.len());
@@ -156,4 +156,4 @@ impl IoCallback for MicOutput {
 
 #[cfg(test)]
 #[path = "mic_io_tests.rs"]
-mod tests;
+pub mod tests;
