@@ -26,7 +26,11 @@ FetchContent_MakeAvailable(libaspl)
 
 set(WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Werror)
 
-add_library(QuietbusMic MODULE src/EntryPoint.cpp src/QuietbusDevice.cpp)
+option(QUIETBUS_TRACE "Write every driver call to the system log, for debugging" OFF)
+
+add_library(QuietbusMic MODULE
+  src/DriverInterface.cpp src/EntryPoint.cpp src/QuietbusDevice.cpp)
+target_compile_definitions(QuietbusMic PRIVATE $<$<BOOL:${QUIETBUS_TRACE}>:QUIETBUS_TRACE>)
 target_compile_options(QuietbusMic PRIVATE ${WARNINGS})
 target_link_libraries(QuietbusMic PRIVATE libASPL)
 target_sources(QuietbusMic PRIVATE THIRD_PARTY.md)
@@ -42,9 +46,14 @@ foreach(test ring clock bundle)
   target_compile_options(${test}_test PRIVATE ${WARNINGS})
   target_include_directories(${test}_test PRIVATE src)
 endforeach()
-target_link_libraries(bundle_test PRIVATE "-framework CoreFoundation" "-framework CoreAudio")
+add_library(probe SHARED tests/probe.cpp)
+target_compile_options(probe PRIVATE ${WARNINGS})
+set_target_properties(probe PROPERTIES CXX_VISIBILITY_PRESET default)
+target_link_libraries(bundle_test PRIVATE probe
+  "-framework CoreFoundation" "-framework CoreAudio")
 add_dependencies(bundle_test QuietbusMic)
 
 add_test(NAME ring COMMAND ring_test)
 add_test(NAME clock COMMAND clock_test)
 add_test(NAME bundle COMMAND bundle_test $<TARGET_BUNDLE_DIR:QuietbusMic>)
+set_tests_properties(bundle PROPERTIES TIMEOUT 60)

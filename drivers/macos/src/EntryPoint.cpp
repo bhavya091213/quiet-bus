@@ -1,21 +1,34 @@
+#include "DriverInterface.hpp"
 #include "QuietbusDevice.hpp"
 
 #include <aspl/Context.hpp>
 #include <aspl/Driver.hpp>
 #include <aspl/Plugin.hpp>
+#include <aspl/Tracer.hpp>
 
 #include <CoreAudio/AudioServerPlugIn.h>
 
 namespace {
 
-std::shared_ptr<aspl::Driver> CreateDriver()
+// libASPL would otherwise write to the system log on every property query.
+#ifdef QUIETBUS_TRACE
+constexpr auto kTraceMode = aspl::Tracer::Mode::Syslog;
+#else
+constexpr auto kTraceMode = aspl::Tracer::Mode::Noop;
+#endif
+
+AudioServerPlugInDriverRef CreateDriver()
 {
-    const auto context = std::make_shared<aspl::Context>();
+    const auto context =
+        std::make_shared<aspl::Context>(std::make_shared<aspl::Tracer>(kTraceMode));
     aspl::PluginParameters params;
     params.Manufacturer = "Quietbus";
     const auto plugin = std::make_shared<aspl::Plugin>(context, params);
-    plugin->AddDevice(quietbus::QuietbusDevice::Create(context));
-    return std::make_shared<aspl::Driver>(context, plugin);
+    const auto device = quietbus::QuietbusDevice::Create(context);
+    plugin->AddDevice(device);
+    // Never freed: audio threads may still call it while the process exits.
+    auto* driver = new aspl::Driver(context, plugin);
+    return quietbus::MakeDriverInterface(driver->GetReference(), device);
 }
 
 } // namespace
@@ -27,6 +40,6 @@ extern "C" __attribute__((visibility("default"))) void* QuietbusDriverCreate(
     if (!CFEqual(typeUUID, kAudioServerPlugInTypeUUID)) {
         return nullptr;
     }
-    static const std::shared_ptr<aspl::Driver> driver = CreateDriver();
-    return driver->GetReference();
+    static const AudioServerPlugInDriverRef driver = CreateDriver();
+    return driver;
 }

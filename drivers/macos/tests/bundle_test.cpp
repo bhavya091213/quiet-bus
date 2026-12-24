@@ -2,14 +2,19 @@
 // with a stand-in host. Nothing is installed and no audio device is touched.
 #include "DeviceClock.hpp"
 #include "check.hpp"
+#include "probe.hpp"
 
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach_time.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <future>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -21,6 +26,7 @@ namespace {
 
 AudioServerPlugInDriverRef driver = nullptr;
 AudioObjectID device = 0;
+std::mutex pendingChangesMutex;
 std::vector<std::pair<UInt64, void*>> pendingChanges;
 std::atomic<int> allocations{0};
 
@@ -39,6 +45,7 @@ const AudioServerPlugInHostInterface host = {
     [](AudioServerPlugInHostRef, CFStringRef, CFPropertyListRef) -> OSStatus { return 0; },
     [](AudioServerPlugInHostRef, CFStringRef) -> OSStatus { return 0; },
     [](AudioServerPlugInHostRef, AudioObjectID, UInt64 action, void* info) -> OSStatus {
+        const std::lock_guard lock(pendingChangesMutex);
         pendingChanges.emplace_back(action, info);
         return 0;
     },
@@ -77,15 +84,32 @@ std::vector<T> Get(AudioObjectID object, AudioObjectPropertySelector selector,
     return values;
 }
 
+// Asks for a change. The host must then perform it.
+template <class T>
+OSStatus Request(AudioObjectID object, AudioObjectPropertySelector selector, const T& value)
+{
+    const AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal, 0};
+    return (*driver)->SetPropertyData(
+        driver, object, 0, &address, 0, nullptr, sizeof(T), &value);
+}
+
+void PerformPendingChanges()
+{
+    std::vector<std::pair<UInt64, void*>> changes;
+    {
+        const std::lock_guard lock(pendingChangesMutex);
+        changes.swap(pendingChanges);
+    }
+    for (const auto& [action, info] : changes) {
+        CHECK((*driver)->PerformDeviceConfigurationChange(driver, device, action, info) == 0);
+    }
+}
+
 template <class T>
 OSStatus Set(AudioObjectID object, AudioObjectPropertySelector selector, const T& value)
 {
-    const AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal, 0};
-    const OSStatus status = (*driver)->SetPropertyData(
-        driver, object, 0, &address, 0, nullptr, sizeof(T), &value);
-    for (const auto& [action, info] : std::exchange(pendingChanges, {})) {
-        CHECK((*driver)->PerformDeviceConfigurationChange(driver, device, action, info) == 0);
-    }
+    const OSStatus status = Request(object, selector, value);
+    PerformPendingChanges();
     return status;
 }
 
@@ -121,6 +145,8 @@ void Io(UInt32 operation, Float64 time, std::vector<Float32>& samples, UInt32 ch
 
     malloc_logger = CountAllocation;
     allocations = 0;
+    probe::locks = 0;
+    probe::countLocks = true;
     OSStatus status = (*driver)->GetZeroTimeStamp(
         driver, device, 1, &sampleTime, &hostTime, &seed);
     status |= (*driver)->WillDoIOOperation(driver, device, 1, operation, &will, &inPlace);
@@ -128,11 +154,13 @@ void Io(UInt32 operation, Float64 time, std::vector<Float32>& samples, UInt32 ch
     status |= (*driver)->DoIOOperation(driver, device, stream, 1, operation, frames, &cycle,
         samples.data(), nullptr);
     status |= (*driver)->EndIOOperation(driver, device, 1, operation, frames, &cycle);
+    probe::countLocks = false;
     malloc_logger = nullptr;
 
     CHECK(status == 0);
     CHECK(will && inPlace);
     CHECK(allocations == 0);
+    CHECK(probe::locks == 0);
 }
 
 void device_describes_itself()
@@ -242,6 +270,95 @@ void output_reaches_the_input_unchanged()
     }
 }
 
+// Core Audio may perform a change on another thread than the one asking for it.
+void format_changes_on_two_threads_do_not_deadlock()
+{
+    constexpr int kRounds = 2000;
+    const auto streams = {StreamOf(kAudioObjectPropertyScopeInput),
+        StreamOf(kAudioObjectPropertyScopeOutput)};
+    const auto formats = Get<AudioStreamRangedDescription>(
+        *streams.begin(), kAudioStreamPropertyAvailablePhysicalFormats);
+    std::atomic<bool> asking{true};
+    std::promise<void> asked;
+    std::promise<void> performed;
+
+    std::thread asker([&] {
+        for (int round = 0; round < kRounds; ++round) {
+            const auto& format = formats[std::size_t(round) % formats.size()].mFormat;
+            for (const AudioObjectID stream : streams) {
+                CHECK(Request(stream, kAudioStreamPropertyPhysicalFormat, format) == 0);
+                CHECK(Request(stream, kAudioStreamPropertyVirtualFormat, format) == 0);
+            }
+            CHECK(Request(device, kAudioDevicePropertyNominalSampleRate,
+                      format.mSampleRate) == 0);
+        }
+        asking = false;
+        asked.set_value();
+    });
+    std::thread performer([&] {
+        while (asking) {
+            PerformPendingChanges();
+        }
+        PerformPendingChanges();
+        performed.set_value();
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    CHECK(asked.get_future().wait_until(deadline) == std::future_status::ready);
+    CHECK(performed.get_future().wait_until(deadline) == std::future_status::ready);
+    asker.join();
+    performer.join();
+
+    const auto last = Get<AudioStreamBasicDescription>(
+        *streams.begin(), kAudioStreamPropertyPhysicalFormat)[0];
+    CheckFormat(last.mSampleRate, last.mChannelsPerFrame);
+}
+
+void io_on_an_unknown_object_is_refused()
+{
+    const AudioObjectID stream = StreamOf(kAudioObjectPropertyScopeInput);
+    constexpr UInt32 operation = kAudioServerPlugInIOOperationReadInput;
+    const AudioServerPlugInIOCycleInfo cycle = {};
+    Float64 sampleTime = 0;
+    UInt64 hostTime = 0;
+    UInt64 seed = 0;
+    Boolean will = false;
+    Boolean inPlace = false;
+    Float32 sample = 9.0f;
+    for (const AudioObjectID object : {AudioObjectID(kAudioObjectUnknown), stream}) {
+        CHECK((*driver)->GetZeroTimeStamp(driver, object, 1, &sampleTime, &hostTime,
+                  &seed) == kAudioHardwareBadObjectError);
+        CHECK((*driver)->WillDoIOOperation(driver, object, 1, operation, &will, &inPlace) ==
+              kAudioHardwareBadObjectError);
+        CHECK((*driver)->BeginIOOperation(driver, object, 1, operation, 1, &cycle) ==
+              kAudioHardwareBadObjectError);
+        CHECK((*driver)->DoIOOperation(driver, object, stream, 1, operation, 1, &cycle,
+                  &sample, nullptr) == kAudioHardwareBadObjectError);
+        CHECK((*driver)->EndIOOperation(driver, object, 1, operation, 1, &cycle) ==
+              kAudioHardwareBadObjectError);
+    }
+    CHECK(sample == 9.0f);
+}
+
+void every_way_to_get_the_interface_gives_the_same_one()
+{
+    for (const CFUUIDRef uuid : {IUnknownUUID, kAudioServerPlugInDriverInterfaceUUID}) {
+        LPVOID found = nullptr;
+        CHECK((*driver)->QueryInterface(driver, CFUUIDGetUUIDBytes(uuid), &found) == 0);
+        CHECK(found == driver);
+        (*driver)->Release(driver);
+    }
+    LPVOID found = nullptr;
+    CHECK((*driver)->QueryInterface(
+              driver, CFUUIDGetUUIDBytes(kAudioServerPlugInTypeUUID), &found) != 0);
+    CHECK(found == nullptr);
+}
+
+void nothing_is_written_to_the_system_log()
+{
+    CHECK(probe::logMessages == 0);
+}
+
 void a_second_client_shares_the_running_clock()
 {
     CHECK((*driver)->StartIO(driver, device, 1) == 0);
@@ -273,4 +390,8 @@ int main(int argc, char** argv)
     RUN(unsupported_formats_are_refused);
     RUN(output_reaches_the_input_unchanged);
     RUN(a_second_client_shares_the_running_clock);
+    RUN(io_on_an_unknown_object_is_refused);
+    RUN(every_way_to_get_the_interface_gives_the_same_one);
+    RUN(format_changes_on_two_threads_do_not_deadlock);
+    RUN(nothing_is_written_to_the_system_log);
 }

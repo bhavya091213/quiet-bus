@@ -32,8 +32,8 @@ public:
     OSStatus GetPropertyData(AudioObjectID, pid_t, const AudioObjectPropertyAddress*,
         UInt32, const void*, UInt32, UInt32*, void*) const override;
 
-    // libASPL's versions of these take a mutex. The HAL calls them on real-time
-    // threads, so they are replaced with lock-free ones.
+    // Real-time methods. libASPL's versions take a mutex, and so does the way
+    // it finds the device. DriverInterface.cpp calls these directly instead.
     OSStatus GetZeroTimeStamp(AudioObjectID, UInt32, Float64*, UInt64*, UInt64*) override;
     OSStatus WillDoIOOperation(AudioObjectID, UInt32, UInt32, Boolean*, Boolean*) override;
     OSStatus BeginIOOperation(AudioObjectID, UInt32, UInt32, UInt32,

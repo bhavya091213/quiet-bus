@@ -68,6 +68,24 @@ std::vector<AudioStreamRangedDescription> AllFormats()
     return formats;
 }
 
+bool IsSameFormat(
+    const AudioStreamBasicDescription& a, const AudioStreamBasicDescription& b)
+{
+    return a.mSampleRate == b.mSampleRate && a.mFormatID == b.mFormatID &&
+           a.mFormatFlags == b.mFormatFlags && a.mBytesPerPacket == b.mBytesPerPacket &&
+           a.mFramesPerPacket == b.mFramesPerPacket &&
+           a.mBytesPerFrame == b.mBytesPerFrame &&
+           a.mChannelsPerFrame == b.mChannelsPerFrame &&
+           a.mBitsPerChannel == b.mBitsPerChannel;
+}
+
+bool IsSupportedFormat(const AudioStreamBasicDescription& format)
+{
+    const auto formats = AllFormats();
+    return std::any_of(formats.begin(), formats.end(),
+        [&](const auto& supported) { return IsSameFormat(supported.mFormat, format); });
+}
+
 aspl::StreamParameters MakeStreamParameters(aspl::Direction direction)
 {
     aspl::StreamParameters params;
@@ -110,24 +128,47 @@ public:
         NotifyPropertyChanged(kAudioStreamPropertyVirtualFormat);
     }
 
-protected:
-    OSStatus SetPhysicalFormatImpl(const AudioStreamBasicDescription& format) override
+    // libASPL's format setters lock the stream and then the device. Performing
+    // the change locks them the other way round, so the two can deadlock. This
+    // locks only the device.
+    OSStatus SetPropertyData(AudioObjectID objectID, pid_t clientPID,
+        const AudioObjectPropertyAddress* address, UInt32 qualifierSize,
+        const void* qualifier, UInt32 dataSize, const void* data) override
     {
-        return ApplyToDevice(format);
-    }
-    OSStatus SetVirtualFormatImpl(const AudioStreamBasicDescription& format) override
-    {
-        return ApplyToDevice(format);
+        const bool isFormat = objectID == GetID() && address &&
+                              (address->mSelector == kAudioStreamPropertyPhysicalFormat ||
+                                  address->mSelector == kAudioStreamPropertyVirtualFormat);
+        if (!isFormat) {
+            return Stream::SetPropertyData(
+                objectID, clientPID, address, qualifierSize, qualifier, dataSize, data);
+        }
+        if (dataSize != sizeof(AudioStreamBasicDescription)) {
+            return kAudioHardwareBadPropertySizeError;
+        }
+        if (!data) {
+            return kAudioHardwareIllegalOperationError;
+        }
+        return RequestFormat(*static_cast<const AudioStreamBasicDescription*>(data));
     }
 
 private:
-    OSStatus ApplyToDevice(const AudioStreamBasicDescription& format)
+    OSStatus RequestFormat(const AudioStreamBasicDescription& format)
     {
+        // Both formats are always equal, so checking one is enough.
+        if (IsSameFormat(format, GetPhysicalFormat())) {
+            return kAudioHardwareNoError;
+        }
+        if (!IsSupportedFormat(format)) {
+            return kAudioDeviceUnsupportedFormatError;
+        }
         const auto device = device_.lock();
         if (!device) {
             return kAudioHardwareBadDeviceError;
         }
-        device->ApplyFormat(UInt32(format.mSampleRate), format.mChannelsPerFrame);
+        // The device outlives its own queue of changes.
+        device->RequestConfigurationChange([target = device.get(), format] {
+            target->ApplyFormat(UInt32(format.mSampleRate), format.mChannelsPerFrame);
+        });
         return kAudioHardwareNoError;
     }
 
@@ -165,6 +206,9 @@ void QuietbusDevice::ApplyFormat(UInt32 sampleRate, UInt32 channels)
     // The HAL stops IO around configuration changes, so nothing reads or writes
     // audio here. The clock and ring restart when IO does.
     const bool rateChanged = GetNominalSampleRate() != sampleRate;
+    if (!rateChanged && channels_.load() == channels) {
+        return; // an earlier queued change already did this
+    }
     Device::SetNominalSampleRateImpl(sampleRate);
     channels_.store(channels);
 

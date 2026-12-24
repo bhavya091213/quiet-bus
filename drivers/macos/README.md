@@ -36,8 +36,14 @@ the driver to other people needs a Developer ID signature and notarisation.
   read as silence.
 - `DeviceClock` gives both sides one clock, calculated from the start time.
 - `QuietbusDevice` connects them to Core Audio through
-  [libASPL](https://github.com/gavv/libASPL). It replaces libASPL's real-time
-  methods because those take a mutex.
+  [libASPL](https://github.com/gavv/libASPL).
+- `DriverInterface` is the function table Core Audio calls. Real-time calls go
+  straight to `QuietbusDevice`; the rest go to libASPL. libASPL takes mutexes
+  even to look up the device, so real-time calls must not pass through it.
+
+The driver writes nothing to the system log. To see every call while debugging,
+run `cmake -S . -B build -DQUIETBUS_TRACE=ON` in `drivers/macos` and rebuild. The
+bundle test then fails its log check on purpose. Never install or ship that build.
 
 ## Things the app must know
 
@@ -54,5 +60,7 @@ the driver to other people needs a Developer ID signature and notarisation.
 ## Tests
 
 `build.sh` runs them. They cover the ring and clock, then load the finished
-bundle the way Core Audio does and drive it with a stand-in host. They do not
-install anything or use a real device.
+bundle the way Core Audio does and drive it with a stand-in host. That part also
+checks that the real-time calls neither allocate nor lock, and that format
+changes from two threads do not deadlock. The tests do not install anything or
+use a real device.
