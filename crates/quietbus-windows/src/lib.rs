@@ -10,11 +10,29 @@ mod backend;
 #[cfg(windows)]
 mod bus;
 #[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod consent;
+#[cfg(any(windows, test))]
+mod denormals;
+#[cfg(windows)]
 mod devices;
+#[cfg(any(windows, test))]
+mod health;
 #[cfg(windows)]
 mod mic;
 #[cfg(windows)]
+mod render;
+#[cfg(windows)]
+mod threads;
+#[cfg(any(windows, test))]
+mod timing;
+#[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
 mod watch;
+#[cfg(any(windows, test))]
+mod wire;
 
 #[cfg(windows)]
 pub use backend::WindowsPlatform;
