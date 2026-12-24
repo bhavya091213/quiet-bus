@@ -5,7 +5,7 @@ Read `docs/DECISIONS.md` before proposing architecture.
 For anything that runs on a Mac, also follow `docs/MACOS.md`.
 
 ## Who owns what
-- Windows session: `crates/quietbus-windows/`. Brief in `docs/WINDOWS.md`.
+- Windows session: `crates/quietbus-windows/` and `packaging/windows/`. Handoff in `docs/WINDOWS.md`.
 - Mac session: everything else.
 - `crates/quietbus-core/src/platform.rs` is the shared contract. Change it in its
   own pull request.
