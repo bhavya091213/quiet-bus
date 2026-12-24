@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use quietbus_core::denoise::{DenoiseFailed, Denoiser};
 use quietbus_dsp::StripSettings;
@@ -158,4 +158,46 @@ fn every_registered_choice_has_its_own_name() {
     for choice in choices() {
         assert_eq!(choices().iter().filter(|c| c.id == choice.id).count(), 1);
     }
+}
+
+/// Stalls once, then fails whenever blocks arrive faster than a device sends them.
+struct Hurried {
+    last: Option<Instant>,
+    calls: usize,
+}
+
+impl Denoiser for Hurried {
+    fn process(&mut self, input: &[f32], output: &mut [f32]) -> Result<(), DenoiseFailed> {
+        output.copy_from_slice(input);
+        self.calls += 1;
+        let gap = self.last.replace(Instant::now()).map(|last| last.elapsed());
+        if self.calls == 20 {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // A block lasts 2.7 ms.
+        match gap {
+            Some(gap) if gap < Duration::from_millis(1) => Err(DenoiseFailed),
+            _ => Ok(()),
+        }
+    }
+    fn latency_frames(&self) -> usize {
+        0
+    }
+    fn sample_rate(&self) -> f32 {
+        48_000.0
+    }
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn a_stall_is_not_followed_by_a_burst() {
+    let choice = Choice::new("hurried", Pace::RealTime, |_| {
+        Ok(Box::new(Hurried {
+            last: None,
+            calls: 0,
+        }))
+    });
+    let scene = Scene::from_recording(vec![0.1; 24_000], 48_000);
+    let result = evaluate(&scene, Subject::denoiser(choice, SETUP).unwrap());
+    assert_eq!(result.failures, 0);
 }

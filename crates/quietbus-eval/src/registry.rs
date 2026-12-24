@@ -44,14 +44,32 @@ impl Choice {
     }
 }
 
-/// All choices, in table order. Add a denoiser with one line here, for example:
+/// All choices, in table order. Adding a denoiser takes one line here:
 ///
 /// ```ignore
-/// Choice::new("room", Pace::Fast, |s| room(s)),
+/// Choice::new("room", Pace::Fast, room),
 /// Choice::new("rnnoise", Pace::RealTime, |s| neural(NeuralModel::RnNoise, s)),
 /// ```
 ///
-/// `room` must ask its control to start learning before it returns.
+/// and one builder per crate:
+///
+/// ```ignore
+/// fn room(s: Setup) -> Built {
+///     let (mut control, denoiser) = RoomDenoiser::new(s.sample_rate as f32)?;
+///     // Shorter than the noise that opens a scene.
+///     control.start_learning(Duration::from_secs(4))?;
+///     Ok(Box::new(denoiser))
+/// }
+///
+/// fn neural(model: NeuralModel, s: Setup) -> Built {
+///     let options = NeuralOptions {
+///         sample_rate: s.sample_rate,
+///         max_block: s.max_block,
+///         ..NeuralOptions::default()
+///     };
+///     Ok(Box::new(quietbus_neural::build(model, options)?))
+/// }
+/// ```
 #[must_use]
 pub fn choices() -> Vec<Choice> {
     vec![Choice::new("none", Pace::Fast, |s| {

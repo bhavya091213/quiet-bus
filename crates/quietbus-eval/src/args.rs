@@ -23,7 +23,10 @@ Options
   --noise FILE     use this recording as the only noise
   --noisy FILE     use a finished noisy recording; the voice's distortion cannot
                    be measured, and the room profile learns from its first seconds
-  --out DIR        where WAV files go (default: eval-audio)";
+  --out DIR        where WAV files go (default: eval-audio)
+
+Neural models run at the speed of a sound card or slower, so a table with all of
+them takes minutes. Shorten it with --scene.";
 
 const MAX_BLOCK: usize = 16_384;
 

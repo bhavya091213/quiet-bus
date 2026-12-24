@@ -170,16 +170,17 @@ pub fn evaluate(scene: &Scene, mut subject: Subject) -> Evaluation {
     }
 }
 
+/// Feeds blocks no faster than a device would. After a stall it does not catch
+/// up in a burst: the scores are about sound, and a busy machine would otherwise
+/// make a model miss deadlines that it meets in the app.
 fn play(subject: &mut Subject, audio: &mut [f32], rate: u32) {
-    let started = Instant::now();
-    let mut played = 0_usize;
+    let mut due = Instant::now();
     for block in audio.chunks_mut(subject.max_block) {
         if subject.pace == Pace::RealTime {
-            let due = Duration::from_secs_f64(played as f64 / f64::from(rate));
-            std::thread::sleep(due.saturating_sub(started.elapsed()));
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            due = Instant::now() + Duration::from_secs_f64(block.len() as f64 / f64::from(rate));
         }
         subject.processor.process(block);
-        played += block.len();
     }
 }
 

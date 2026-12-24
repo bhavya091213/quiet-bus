@@ -7,7 +7,9 @@ use crate::Evaluation;
 /// Printed with every result.
 pub const LISTEN: &str = "\
 These scores come from synthetic or short test sounds. They do not replace
-listening: play the before and after files before you prefer one choice.";
+listening: play the before and after files before you prefer one choice.
+Neural models learned from real speech and may remove the generated voice as if
+it were noise. Judge them with a recording of a person: --voice FILE.";
 
 const HELP: &str = "\
 Cut: noise removed while nobody speaks, in dB relative to the voice. Higher is better.
@@ -18,7 +20,8 @@ Delay: found in the audio / promised by the code. '!' marks a gap over 1 ms.
 CPU: share of one core for the whole process, including any model thread. It
   shifts with clock speed and load; compare M instr/s (million instructions
   retired per second of audio) instead.
-Failed: blocks where the raw mic was used.";
+Failed: blocks where the raw mic was used. They pull the scores towards 0, so run
+  again if there are many. This is not a stress test: blocks never arrive early.";
 
 /// A gap between measured and promised delay that someone should look at.
 const DELAY_GAP_MS: f64 = 1.0;
