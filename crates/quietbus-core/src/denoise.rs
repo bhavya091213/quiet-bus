@@ -76,10 +76,21 @@ pub struct DenoiseFailed;
 pub trait Denoiser: Send {
     /// Fills `output` from `input`. Both slices have the same length.
     ///
+    /// Every call moves the model's timeline on by `input.len()` frames, even
+    /// one that fails, so later output keeps its place in time.
+    ///
     /// # Errors
-    /// On error the caller discards `output` and uses the raw input instead.
+    /// On error the caller discards `output` and uses the raw input, delayed by
+    /// [`Denoiser::latency_frames`] so that nothing is skipped or repeated.
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> Result<(), DenoiseFailed>;
 
-    /// Delay added, in frames.
+    /// Delay added, in frames. Never changes.
     fn latency_frames(&self) -> usize;
+
+    /// The only sample rate this model understands.
+    fn sample_rate(&self) -> f32;
+
+    /// Forgets all past audio, without allocating. The caller ignores the next
+    /// `latency_frames` frames of output.
+    fn reset(&mut self);
 }

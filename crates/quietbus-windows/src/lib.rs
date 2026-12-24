@@ -2,8 +2,8 @@
 #![cfg(windows)]
 
 use quietbus_core::platform::{
-    ActiveStream, AppAudioMethod, AppRoute, AudioApp, Device, MicRoute, Platform, PlatformError,
-    ProcessorFactory,
+    ActiveStream, AppAudioMethod, AppBus, AudioApp, Device, MicPermission, MicRoute, OutputTarget,
+    Platform, PlatformError, ProcessorFactory, VirtualCable,
 };
 
 /// WASAPI implementation of [`Platform`].
@@ -15,6 +15,10 @@ impl Platform for WindowsPlatform {
         AppAudioMethod::ThroughVirtualCable
     }
 
+    fn changes(&self) -> u64 {
+        0
+    }
+
     fn devices(&self) -> Result<Vec<Device>, PlatformError> {
         Err(PlatformError::NotImplemented("listing devices"))
     }
@@ -23,8 +27,20 @@ impl Platform for WindowsPlatform {
         Err(PlatformError::NotImplemented("listing apps"))
     }
 
-    fn virtual_mic(&self) -> Result<Option<Device>, PlatformError> {
+    fn virtual_mic(&self) -> Result<Option<VirtualCable>, PlatformError> {
         Err(PlatformError::NotImplemented("finding a virtual mic"))
+    }
+
+    fn app_cables(&self) -> Result<Vec<VirtualCable>, PlatformError> {
+        Err(PlatformError::NotImplemented("listing cables"))
+    }
+
+    fn mic_permission(&self) -> MicPermission {
+        MicPermission::Unknown
+    }
+
+    fn request_mic_permission(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::NotImplemented("asking for the microphone"))
     }
 
     fn start_mic(
@@ -35,11 +51,11 @@ impl Platform for WindowsPlatform {
         Err(PlatformError::NotImplemented("the mic path"))
     }
 
-    fn start_app(
+    fn open_app_bus(
         &self,
-        _route: AppRoute,
-        _processor: ProcessorFactory,
-    ) -> Result<Box<dyn ActiveStream>, PlatformError> {
+        _output: OutputTarget,
+        _master: ProcessorFactory,
+    ) -> Result<Box<dyn AppBus>, PlatformError> {
         Err(PlatformError::NotImplemented("app audio"))
     }
 }

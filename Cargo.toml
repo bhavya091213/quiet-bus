@@ -23,6 +23,10 @@ panic = "warn"
 lto = "thin"
 codegen-units = 1
 
+# The clock tests simulate many minutes of audio.
+[profile.test]
+opt-level = 2
+
 [workspace.dependencies]
 quietbus-dsp = { path = "crates/quietbus-dsp" }
 quietbus-core = { path = "crates/quietbus-core" }

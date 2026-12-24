@@ -34,7 +34,7 @@ fn report(platform: &impl Platform) -> Result<(), PlatformError> {
         println!("{:?}: {}", device.direction, device.name);
     }
     match platform.virtual_mic()? {
-        Some(device) => println!("virtual mic: {}", device.name),
+        Some(cable) => println!("virtual mic: {}", cable.recording.name),
         None => println!("virtual mic: not installed"),
     }
     Ok(())

@@ -21,9 +21,12 @@ first: the `Platform` trait is what you are implementing.
    and write to the cable. Correct for clock drift between the two devices.
    Done when Discord hears the processed mic for an hour with no dropouts.
 3. **`audio_apps`.** Enumerate audio sessions and resolve process names.
-4. **`start_app` with `AppSource::Cable`.** Read the cable an app plays into,
-   process it, and play it to the headphones. `AppSource::App` returns
-   `Unsupported`, because process loopback cannot mute the original.
+4. **`open_app_bus`.** Start with `AppSource::AppThroughCable`: the app plays into
+   a second cable nobody listens to, and process loopback captures that app alone,
+   so one cable serves many strips. Not tested yet: check it on a real PC first,
+   including Discord, because calls may come through nearly silent. Keep
+   `AppSource::Cable` as the fallback. `AppSource::App` returns `Unsupported`,
+   because process loopback cannot mute the original.
 
 ## Measure on the real PC and write the results here
 

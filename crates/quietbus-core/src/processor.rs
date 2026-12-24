@@ -7,7 +7,8 @@ pub trait BlockProcessor: Send {
     /// Processes one block of interleaved `f32` audio. Any block length is legal.
     fn process(&mut self, interleaved: &mut [f32]);
 
-    /// Delay this processor adds, in frames. Must not change while running.
+    /// Delay this processor adds, in frames. Fixed for the life of the
+    /// processor.
     fn latency_frames(&self) -> usize;
 }
 
