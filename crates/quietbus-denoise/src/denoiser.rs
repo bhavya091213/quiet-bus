@@ -91,7 +91,11 @@ impl RoomDenoiser {
                     .learner
                     .start(seconds, self.sample_rate / self.tick_frames as f32),
                 Command::CancelLearning => self.learner.cancel(),
-                Command::Use(profile) => self.gates.set_profile(profile.as_ref()),
+                Command::Use(profile) => {
+                    // Or the result would replace what the user just chose.
+                    self.learner.cancel();
+                    self.gates.set_profile(profile.as_ref());
+                }
             }
         }
     }

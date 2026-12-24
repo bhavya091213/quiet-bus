@@ -10,15 +10,20 @@ use crate::{BANDS, FLOOR_DB};
 const STEPS: usize = 140;
 /// Lets the filters and level meters settle first.
 const SKIP_SECONDS: f32 = 0.25;
-/// Steady noise varies less than this. Speech varies far more.
-const STEADY_DB: f32 = 9.0;
+/// From its quiet moments to its loud ones, steady noise varies less than this.
+/// Speech varies more. Both ends count: when someone hardly pauses, the usual
+/// level is speech, and only the dips between syllables stand out.
+const STEADY_DB: f32 = 11.0;
+/// More bands than this must vary before the room is refused.
+const UNSTEADY_BANDS: usize = BANDS / 4;
 /// A real microphone is never quieter than this in its loudest band.
 const SILENCE_DB: f32 = -110.0;
 
 /// Why a recording of the room was refused. The previous profile stays in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LearnError {
-    /// The level moved too much, so someone probably spoke.
+    /// The level moved too much, so someone probably spoke. Speech that is
+    /// hardly louder than the room can go unnoticed.
     Unsteady,
     /// There was no sound at all. The mic may be muted.
     TooQuiet,
@@ -117,8 +122,11 @@ impl Learner {
         if level_db.iter().all(|level| *level < SILENCE_DB) {
             return Err(LearnError::TooQuiet);
         }
-        let unsteady = spread_db.iter().filter(|s| **s > STEADY_DB).count();
-        if unsteady > BANDS / 4 {
+        let varies = |k: &usize| {
+            let quiet_db = self.percentile(*k, 0.05);
+            level_db[*k] + spread_db[*k] - quiet_db > STEADY_DB
+        };
+        if (0..BANDS).filter(varies).count() > UNSTEADY_BANDS {
             return Err(LearnError::Unsteady);
         }
         Ok(NoiseProfile {

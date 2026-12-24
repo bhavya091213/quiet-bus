@@ -81,6 +81,41 @@ pub fn syllable(t: f32) -> f32 {
     }
 }
 
+/// Someone who talks without ever stopping for breath: a new vowel four times a
+/// second, with only the short dips between syllables. About -21 dBFS.
+pub fn chatter(len: usize) -> Vec<f32> {
+    const VOWELS: [[f32; 3]; 5] = [
+        [700.0, 1_200.0, 2_600.0],
+        [300.0, 2_300.0, 3_000.0],
+        [500.0, 1_000.0, 2_500.0],
+        [400.0, 2_000.0, 2_600.0],
+        [600.0, 1_700.0, 2_500.0],
+    ];
+    let mut phase = 0.0_f32;
+    (0..len)
+        .map(|n| {
+            let t = n as f32 / RATE;
+            let part = (t * 4.0).fract();
+            let centres = VOWELS[(t * 4.0) as usize * 3 % VOWELS.len()];
+            let pitch = 130.0 + 20.0 * (TAU * 0.7 * t).sin();
+            phase = (phase + pitch / RATE).fract();
+            let tone: f32 = (1..=60)
+                .map(|h| {
+                    let hz = h as f32 * pitch;
+                    let loudness: f32 = centres
+                        .iter()
+                        .map(|centre| 1.0 / (1.0 + ((hz - centre) / 200.0).powi(2)))
+                        .sum();
+                    loudness * (TAU * phase * h as f32).sin()
+                })
+                .sum();
+            // Full for 70% of the syllable, then a dip of 30 dB and back.
+            let dip = ((part - 0.7) / 0.3).max(0.0);
+            0.05 * tone * 10.0_f32.powf(-1.5 * (std::f32::consts::PI * dip).sin())
+        })
+        .collect()
+}
+
 pub fn mix(a: &[f32], b: &[f32]) -> Vec<f32> {
     a.iter().zip(b).map(|(a, b)| a + b).collect()
 }

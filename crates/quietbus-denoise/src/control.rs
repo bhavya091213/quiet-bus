@@ -11,7 +11,8 @@ use crate::learn::LearnError;
 use crate::profile::NoiseProfile;
 
 const QUEUE: usize = 8;
-const SHORTEST_LEARN: f32 = 1.0;
+/// In one second, some quiet speech still passed for a steady room.
+const SHORTEST_LEARN: f32 = 2.0;
 const LONGEST_LEARN: f32 = 30.0;
 /// Shown while nothing is being learned.
 const IDLE: f32 = -1.0;
@@ -123,7 +124,7 @@ impl RoomControl {
             .store(amount.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
-    /// Listens to the room for 1 to 30 seconds while audio keeps playing. A
+    /// Listens to the room for 2 to 30 seconds while audio keeps playing. A
     /// good result is used at once; collect it with [`Self::take_learned`].
     ///
     /// # Errors
@@ -142,7 +143,8 @@ impl RoomControl {
         self.send(Command::CancelLearning)
     }
 
-    /// Uses a saved profile. `None` stops removing noise.
+    /// Uses a saved profile. `None` stops removing noise. Either way, learning
+    /// that is still under way ends without a result.
     ///
     /// # Errors
     /// [`ControlError::ProfileRate`] when it does not fit this stream, or

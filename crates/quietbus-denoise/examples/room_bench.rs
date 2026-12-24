@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("mono, {SAMPLE_RATE} Hz, {SECONDS} s of audio, best of {RUNS} runs");
     for block_frames in [32, 64, 128, 480] {
         let (mut control, mut denoiser) = RoomDenoiser::new(SAMPLE_RATE)?;
-        control.start_learning(Duration::from_secs(1))?;
+        control.start_learning(Duration::from_secs(2))?;
         let mut output = vec![0.0; block_frames];
         let mut best = f64::MAX;
         for _ in 0..RUNS {
@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Two seconds of hiss, then a tone that comes and goes, so gates keep moving.
+/// Three seconds of hiss, then a tone that comes and goes, so gates keep moving.
 fn room_with_bursts(len: usize) -> Vec<f32> {
     let mut state = 0x1234_5678_u32;
     (0..len)
@@ -48,7 +48,7 @@ fn room_with_bursts(len: usize) -> Vec<f32> {
             state ^= state >> 17;
             state ^= state << 5;
             let hiss = (state as f32 / u32::MAX as f32 - 0.5) * 0.004;
-            let speaking = n > 96_000 && n / 9_600 % 2 == 0;
+            let speaking = n > 144_000 && n / 9_600 % 2 == 0;
             let tone = (n as f32 * 0.05).sin() * 0.2;
             hiss + if speaking { tone } else { 0.0 }
         })
