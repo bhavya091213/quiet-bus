@@ -7,13 +7,12 @@ use crate::biquad::{Biquad, Coefficients};
 use crate::compressor::Compressor;
 use crate::deesser::DeEsser;
 use crate::limiter::Limiter;
-use crate::{db_to_gain, SharedSettings, StripSettings, MAX_CHANNELS};
+use crate::ramp::Ramp;
+use crate::{db_to_gain, sanitise, SharedSettings, StripSettings, MAX_CHANNELS};
 
 const FILTER_COUNT: usize = 4;
 const MIN_SAMPLE_RATE: f32 = 16_000.0;
 const MAX_SAMPLE_RATE: f32 = 192_000.0;
-/// Far above any real signal, but low enough that no later stage can overflow.
-const MAX_INPUT: f32 = 64.0;
 
 /// Why a strip could not be built.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +36,8 @@ impl fmt::Display for StripError {
 
 impl std::error::Error for StripError {}
 
-/// Order: input gain, high-pass, EQ, de-esser, compressor, limiter.
+/// Order: input gain, high-pass, EQ, de-esser, compressor, fader, limiter.
+/// Changed settings glide in over 10 ms, so they never click.
 ///
 /// Noise removal runs before the strip, because it works best on audio that
 /// has not been compressed yet.
@@ -48,7 +48,8 @@ pub struct ChannelStrip {
     settings: StripSettings,
     sample_rate: f32,
     channels: usize,
-    input_gain: f32,
+    /// Input gain, then the output fader including mute.
+    gains: Ramp<2>,
     filters: [Biquad; FILTER_COUNT],
     deesser: DeEsser,
     compressor: Compressor,
@@ -71,19 +72,25 @@ impl ChannelStrip {
         if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
             return Err(StripError::UnsupportedSampleRate(sample_rate));
         }
+        let (seen_version, settings) = shared.load_versioned();
         let mut strip = Self {
-            seen_version: shared.version(),
-            settings: shared.load(),
+            seen_version,
+            settings,
             shared,
             sample_rate,
             channels,
-            input_gain: 1.0,
-            filters: std::array::from_fn(|_| Biquad::new(Coefficients::IDENTITY)),
+            gains: Ramp::new([1.0, 1.0], sample_rate),
+            filters: std::array::from_fn(|_| Biquad::new(Coefficients::IDENTITY, sample_rate)),
             deesser: DeEsser::new(sample_rate),
             compressor: Compressor::new(sample_rate),
             limiter: Limiter::new(sample_rate),
         };
         strip.apply_settings();
+        strip.gains.snap();
+        strip.filters.iter_mut().for_each(Biquad::reset);
+        strip.deesser.snap();
+        strip.compressor.snap();
+        strip.limiter.snap();
         Ok(strip)
     }
 
@@ -97,35 +104,30 @@ impl ChannelStrip {
     ///
     /// Any block length works. A trailing partial frame is silenced.
     pub fn process(&mut self, interleaved: &mut [f32]) {
-        let version = self.shared.version();
-        if version != self.seen_version {
-            self.seen_version = version;
-            self.settings = self.shared.load();
-            self.apply_settings();
+        if self.shared.version() != self.seen_version {
+            if let Some((version, settings)) = self.shared.try_load() {
+                self.seen_version = version;
+                self.settings = settings;
+                self.apply_settings();
+            }
         }
-        let (deesser_on, compressor_on) = (
-            is_on(self.settings.deesser_on),
-            is_on(self.settings.compressor_on),
-        );
         let mut frames = interleaved.chunks_exact_mut(self.channels);
         for frame in &mut frames {
+            self.gains.tick();
+            let [input_gain, output_gain] = *self.gains.now();
+            self.filters.iter_mut().for_each(Biquad::advance);
             for (channel, sample) in frame.iter_mut().enumerate() {
                 // One bad sample would otherwise stay in the filters for good.
-                let clean = if sample.is_finite() {
-                    sample.clamp(-MAX_INPUT, MAX_INPUT)
-                } else {
-                    0.0
-                };
+                let clean = sanitise(*sample) * input_gain;
                 *sample = self
                     .filters
                     .iter_mut()
-                    .fold(clean * self.input_gain, |s, filter| filter.tick(channel, s));
+                    .fold(clean, |s, filter| filter.tick(channel, s));
             }
-            if deesser_on {
-                self.deesser.process_frame(frame);
-            }
-            if compressor_on {
-                self.compressor.process_frame(frame);
+            self.deesser.process_frame(frame);
+            self.compressor.process_frame(frame);
+            for sample in frame.iter_mut() {
+                *sample *= output_gain;
             }
             self.limiter.process_frame(frame);
         }
@@ -134,7 +136,12 @@ impl ChannelStrip {
 
     fn apply_settings(&mut self) {
         let (s, rate) = (self.settings, self.sample_rate);
-        self.input_gain = db_to_gain(s.input_gain_db);
+        let fader = if is_on(s.mute) {
+            0.0
+        } else {
+            db_to_gain(s.output_gain_db)
+        };
+        self.gains.set([db_to_gain(s.input_gain_db), fader]);
         let high_pass = if is_on(s.high_pass_on) {
             Coefficients::high_pass(s.high_pass_hz, rate)
         } else {
@@ -149,9 +156,14 @@ impl ChannelStrip {
         for (filter, coefficients) in self.filters.iter_mut().zip(next) {
             filter.set(coefficients);
         }
-        self.deesser
-            .configure(s.deesser_hz, s.deesser_threshold_db, s.deesser_max_db);
+        self.deesser.configure(
+            is_on(s.deesser_on),
+            s.deesser_hz,
+            s.deesser_threshold_db,
+            s.deesser_max_db,
+        );
         self.compressor.configure(
+            is_on(s.compressor_on),
             s.compressor_threshold_db,
             s.compressor_ratio,
             s.compressor_attack_ms,

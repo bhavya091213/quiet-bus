@@ -1,6 +1,6 @@
 //! Strip settings and the lock-free way they reach the audio thread.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{fence, AtomicU32, Ordering};
 
 macro_rules! strip_settings {
     ($( $(#[$doc:meta])* $field:ident : $default:expr, $min:expr, $max:expr; )*) => {
@@ -85,16 +85,21 @@ strip_settings! {
     compressor_release_ms: 100.0, 5.0, 2_000.0;
     /// Compressor make-up gain in dB.
     compressor_makeup_db: 0.0, 0.0, 24.0;
+    /// The mixer fader, after the compressor, in dB.
+    output_gain_db: 0.0, -60.0, 24.0;
+    /// Mute switch. Fades to complete silence.
+    mute: 0.0, 0.0, 1.0;
     /// Pop limiter switch.
     limiter_on: 1.0, 0.0, 1.0;
     /// Highest level that may leave the strip, in dBFS.
     limiter_ceiling_db: -1.0, -30.0, 0.0;
 }
 
-/// Settings shared by one writer (the UI) and one reader (the audio thread).
+/// Settings shared by the UI and one audio thread.
 ///
-/// Neither side ever waits. A reader may briefly see a mix of two updates; the
-/// version bump that follows makes it read the finished set on its next block.
+/// A sequence lock: the version is odd while an update is being written. The
+/// audio thread never waits. If it meets a half-written update it keeps its
+/// old settings and looks again on the next block.
 #[derive(Debug)]
 pub struct SharedSettings {
     values: [AtomicU32; FIELD_COUNT],
@@ -113,19 +118,57 @@ impl SharedSettings {
     }
 
     /// Publishes new settings. Out-of-range values are clamped.
+    ///
+    /// Not for the audio thread: it waits if another thread is also storing.
     pub fn store(&self, settings: StripSettings) {
+        let mut version = self.version.load(Ordering::Relaxed);
+        while version % 2 == 1
+            || self
+                .version
+                .compare_exchange_weak(
+                    version,
+                    version.wrapping_add(1),
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            std::thread::yield_now();
+            version = self.version.load(Ordering::Relaxed);
+        }
+        // Readers that see any new value must also see the odd version.
+        fence(Ordering::Release);
         for (slot, value) in self.values.iter().zip(settings.sanitised().to_array()) {
             slot.store(value.to_bits(), Ordering::Relaxed);
         }
-        self.version.fetch_add(1, Ordering::Release);
+        self.version
+            .store(version.wrapping_add(2), Ordering::Release);
     }
 
-    /// Reads the current settings.
+    /// Reads the current settings. Not for the audio thread: it retries while
+    /// an update is being written.
     #[must_use]
     pub fn load(&self) -> StripSettings {
-        StripSettings::from_array(std::array::from_fn(|i| {
-            f32::from_bits(self.values[i].load(Ordering::Relaxed))
-        }))
+        self.load_versioned().1
+    }
+
+    pub(crate) fn load_versioned(&self) -> (u32, StripSettings) {
+        loop {
+            if let Some(found) = self.try_load() {
+                return found;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// One attempt that never waits. `None` means an update is in progress.
+    pub(crate) fn try_load(&self) -> Option<(u32, StripSettings)> {
+        let version = self.version();
+        let values =
+            std::array::from_fn(|i| f32::from_bits(self.values[i].load(Ordering::Relaxed)));
+        fence(Ordering::Acquire);
+        let unchanged = self.version.load(Ordering::Relaxed) == version;
+        (version % 2 == 0 && unchanged).then(|| (version, StripSettings::from_array(values)))
     }
 
     pub(crate) fn version(&self) -> u32 {
@@ -155,6 +198,5 @@ mod tests {
         });
         assert_eq!(shared.load().high_pass_hz, 80.0);
         assert_eq!(shared.load().limiter_ceiling_db, 0.0);
-        assert_eq!(shared.version(), 1);
     }
 }

@@ -50,6 +50,8 @@ const EVERYTHING_ON: StripSettings = StripSettings {
     compressor_attack_ms: 3.0,
     compressor_release_ms: 120.0,
     compressor_makeup_db: 6.0,
+    output_gain_db: 2.0,
+    mute: 0.0,
     limiter_on: 1.0,
     limiter_ceiling_db: -3.0,
 };

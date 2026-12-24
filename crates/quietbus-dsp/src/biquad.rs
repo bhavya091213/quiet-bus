@@ -2,6 +2,7 @@
 
 use std::f32::consts::PI;
 
+use crate::ramp::Ramp;
 use crate::MAX_CHANNELS;
 
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -25,6 +26,10 @@ impl Coefficients {
         a1: 0.0,
         a2: 0.0,
     };
+
+    fn to_array(self) -> [f32; 5] {
+        [self.b0, self.b1, self.b2, self.a1, self.a2]
+    }
 
     fn normalised(b: [f32; 3], a: [f32; 3]) -> Self {
         Self {
@@ -102,30 +107,43 @@ impl Coefficients {
 /// A filter with independent state per channel (transposed direct form II).
 #[derive(Clone, Debug)]
 pub(crate) struct Biquad {
-    coefficients: Coefficients,
+    /// Every point on a line between two stable filters is stable too.
+    coefficients: Ramp<5>,
     state: [[f32; 2]; MAX_CHANNELS],
 }
 
 impl Biquad {
-    pub(crate) fn new(coefficients: Coefficients) -> Self {
+    pub(crate) fn new(coefficients: Coefficients, sample_rate: f32) -> Self {
         Self {
-            coefficients,
+            coefficients: Ramp::new(coefficients.to_array(), sample_rate),
             state: [[0.0; 2]; MAX_CHANNELS],
         }
     }
 
-    /// Changes the response but keeps the state, so live edits do not reset it.
+    /// Glides to a new response. The state stays, so live edits do not reset it.
     pub(crate) fn set(&mut self, coefficients: Coefficients) {
-        self.coefficients = coefficients;
+        self.coefficients.set(coefficients.to_array());
+    }
+
+    /// Goes to the newest response at once and forgets past audio.
+    pub(crate) fn reset(&mut self) {
+        self.coefficients.snap();
+        self.state = [[0.0; 2]; MAX_CHANNELS];
+    }
+
+    /// Moves a changing response one frame on. Call once per frame.
+    #[inline]
+    pub(crate) fn advance(&mut self) {
+        self.coefficients.tick();
     }
 
     #[inline]
     pub(crate) fn tick(&mut self, channel: usize, input: f32) -> f32 {
-        let c = &self.coefficients;
+        let [b0, b1, b2, a1, a2] = *self.coefficients.now();
         let state = &mut self.state[channel];
-        let output = c.b0 * input + state[0];
-        state[0] = flush(c.b1 * input - c.a1 * output + state[1]);
-        state[1] = flush(c.b2 * input - c.a2 * output);
+        let output = b0 * input + state[0];
+        state[0] = flush(b1 * input - a1 * output + state[1]);
+        state[1] = flush(b2 * input - a2 * output);
         output
     }
 }
@@ -147,7 +165,7 @@ mod tests {
 
     /// Steady-state gain in dB of a sine through the filter.
     fn response_db(coefficients: Coefficients, freq: f32) -> f32 {
-        let mut filter = Biquad::new(coefficients);
+        let mut filter = Biquad::new(coefficients, SR);
         let (mut peak, total) = (0.0_f32, 48_000);
         for n in 0..total {
             let x = (2.0 * PI * freq * n as f32 / SR).sin();
@@ -185,7 +203,7 @@ mod tests {
 
     #[test]
     fn channels_do_not_leak() {
-        let mut filter = Biquad::new(Coefficients::low_pass(1_000.0, SR));
+        let mut filter = Biquad::new(Coefficients::low_pass(1_000.0, SR), SR);
         for _ in 0..100 {
             filter.tick(0, 1.0);
         }

@@ -8,6 +8,8 @@ mod biquad;
 mod compressor;
 mod deesser;
 mod limiter;
+mod peak_window;
+mod ramp;
 mod settings;
 mod strip;
 
@@ -16,6 +18,33 @@ pub use strip::{ChannelStrip, StripError};
 
 /// Most channels a strip accepts (stereo).
 pub const MAX_CHANNELS: usize = 2;
+
+/// Far above any real signal, but low enough that no later stage can overflow.
+const MAX_INPUT: f32 = 64.0;
+
+/// Makes one device sample safe: NaN and infinity become silence, and absurd
+/// levels are clamped. Anything with feedback needs this in front of it.
+#[inline]
+#[must_use]
+pub fn sanitise(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-MAX_INPUT, MAX_INPUT)
+    } else {
+        0.0
+    }
+}
+
+/// Moves a level in dB towards `target`, landing on it instead of decaying
+/// into slow subnormal numbers.
+#[inline]
+pub(crate) fn approach(value: f32, target: f32, coefficient: f32) -> f32 {
+    let distance = value - target;
+    if distance.abs() < 1.0e-6 {
+        target
+    } else {
+        target + coefficient * distance
+    }
+}
 
 pub(crate) fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
