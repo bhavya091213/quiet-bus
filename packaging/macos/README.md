@@ -31,8 +31,10 @@ All of these are environment variables, and all are optional.
 | `QUIETBUS_NOTARY_KEY`, `QUIETBUS_NOTARY_KEY_ID`, `QUIETBUS_NOTARY_ISSUER` | Path, ID and issuer of an App Store Connect API key, instead of a profile. |
 
 With notary credentials, `build-app.sh` also notarises the app and staples the
-ticket to it. **Unconfirmed:** Developer ID signing and notarisation have not
-been run yet, because they need a paid Apple account.
+ticket to it. If any `QUIETBUS_NOTARY_` variable has a value but the set is
+incomplete, it stops before building. If all are empty, it skips notarisation.
+**Unconfirmed:** Developer ID signing and notarisation have not been run yet,
+because they need a paid Apple account.
 
 ## Before giving it to other people
 
@@ -54,6 +56,7 @@ been run yet, because they need a paid Apple account.
 | `Quietbus.entitlements` | Lets the hardened runtime use the microphone |
 | `verify-app.sh` | Checks a finished app without running it |
 | `notarise.sh` | Sends the app to Apple; `build-app.sh` calls it |
+| `test-notary-settings.sh` | Checks that incomplete notary settings stop the build |
 | `icon/make-icon.sh` | Redraws `Quietbus.icns` from `draw.swift` |
 | `pkg/` | Installer pages and the script that restarts Core Audio |
 

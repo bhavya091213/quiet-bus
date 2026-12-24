@@ -11,14 +11,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 bundle="${1:-$app}"
 [[ -d "$bundle" ]] || fail "no app at $bundle"
+require_notary_settings
 
 if [[ -n "${QUIETBUS_NOTARY_PROFILE:-}" ]]; then
   credentials=(--keychain-profile "$QUIETBUS_NOTARY_PROFILE")
 else
   credentials=(
-    --key "${QUIETBUS_NOTARY_KEY:?set this or QUIETBUS_NOTARY_PROFILE}"
-    --key-id "${QUIETBUS_NOTARY_KEY_ID:?is not set}"
-    --issuer "${QUIETBUS_NOTARY_ISSUER:?is not set}"
+    --key "$QUIETBUS_NOTARY_KEY"
+    --key-id "$QUIETBUS_NOTARY_KEY_ID"
+    --issuer "$QUIETBUS_NOTARY_ISSUER"
   )
 fi
 

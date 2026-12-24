@@ -64,6 +64,8 @@ jobs:
       - name: Build and test the driver
         if: hashFiles('drivers/macos/CMakeLists.txt') != ''
         run: drivers/macos/scripts/build.sh
+      - name: Test the notary settings check
+        run: packaging/macos/test-notary-settings.sh
       - name: Build and verify the app
         run: packaging/macos/build-app.sh
       - name: Build the installer

@@ -27,6 +27,27 @@ fail() {
   exit 1
 }
 
+# Succeeds if any QUIETBUS_NOTARY_ variable has a value, even a misspelled one,
+# so that a mistake stops the build instead of skipping notarisation.
+notary_requested() {
+  local name
+  for name in "${!QUIETBUS_NOTARY_@}"; do
+    [[ -z "${!name}" ]] || return 0
+  done
+  return 1
+}
+
+# Stops unless the notary settings are complete. notarise.sh lists them.
+require_notary_settings() {
+  local name
+  [[ -z "${QUIETBUS_NOTARY_PROFILE:-}" ]] || return 0
+  for name in QUIETBUS_NOTARY_KEY QUIETBUS_NOTARY_KEY_ID QUIETBUS_NOTARY_ISSUER; do
+    [[ -n "${!name:-}" ]] ||
+      fail "$name is not set. Notarising needs it, or QUIETBUS_NOTARY_PROFILE instead"
+  done
+  [[ -f "$QUIETBUS_NOTARY_KEY" ]] || fail "no notary key at $QUIETBUS_NOTARY_KEY"
+}
+
 # Prints one top-level value of a plist.
 plist_value() {
   plutil -extract "$2" raw -o - "$1"

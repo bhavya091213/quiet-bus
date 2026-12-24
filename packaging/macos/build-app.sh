@@ -10,8 +10,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 identity="${QUIETBUS_SIGN_IDENTITY:--}"
 notarise=no
-if [[ -n "${QUIETBUS_NOTARY_PROFILE:-}${QUIETBUS_NOTARY_KEY:-}" ]]; then
+if notary_requested; then
   notarise=yes
+  require_notary_settings
   [[ "$identity" != "-" ]] || fail "notarising needs QUIETBUS_SIGN_IDENTITY"
 fi
 
