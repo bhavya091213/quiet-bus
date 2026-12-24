@@ -1,0 +1,21 @@
+[package]
+name = "quietbus-eval"
+description = "Offline measurements of Quietbus noise removal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+quietbus-core.workspace = true
+quietbus-dsp.workspace = true
+hound = "3.5"
+realfft = "3.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
