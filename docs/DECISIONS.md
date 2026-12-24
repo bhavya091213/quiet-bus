@@ -16,16 +16,40 @@ hardware before we depend on it.
 | Crash | The user switches back to their real mic. No watchdog. |
 | Self-monitoring | Optional, later |
 
-## Noise removal has three levels
+## Noise removal
 
-| Level | How | Added delay | Good at |
+The user picks from a list and always sees the delay each choice adds. This
+section replaces any earlier Off/Instant/Light/Strong wording in a task.
+
+| Choice | Licence | Added delay | Cost per second of audio |
 |---|---|---|---|
-| Instant | Per-band reduction from a sampled noise profile | none by design | fan, AC, hum |
-| Light | [RNNoise](https://github.com/xiph/rnnoise) (BSD-3) | about 20 ms | general noise |
-| Strong | [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) (MIT or Apache-2.0) | about 40 ms | keyboard and harder noise |
+| Room profile (own code, called "Instant") | MIT | no look-ahead | **measure** |
+| [RNNoise](https://github.com/xiph/rnnoise) | BSD-3 | about 20 ms | lowest neural cost |
+| [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) | MIT or Apache-2.0 | about 40 ms | medium |
+| [DPDFNet-2 48 kHz HR](https://github.com/ceva-ip/DPDFNet) | Apache-2.0 | about 40 ms | 2.42 GMAC |
+| DPDFNet-8 48 kHz HR | Apache-2.0 | **measure** | 7.17 GMAC |
+
+`quietbus-neural` must ship every neural row behind one `Denoiser`
+implementation style, so adding a model means adding one file. Finish and test
+them in table order. Leave out a model that cannot run in real time on one core
+of the test machine, and record the measurement here.
+
+What the user can change (`DenoiseSettings`):
+
+- the room profile and a neural model separately, or both together
+- how much each one removes
+- CPU or accelerator for the neural model
+- a different choice for each strip, so Discord's incoming audio can be cleaned
+  too. App strips start with no neural model, to avoid delaying what you hear.
+
+The UI also offers presets: Gaming (room profile only), Meeting (profile plus
+DeepFilterNet3) and Maximum (the strongest model that runs well here).
+
+Later candidates: Apple's built-in voice isolation on macOS, and NVIDIA's AFX
+SDK for RTX cards once its redistribution terms are checked.
 
 Neural delay comes from the model's window and look-ahead, so a GPU cannot
-shorten it. Room echo needs its own evaluation: **measure** each level on it.
+shorten it. Room echo needs its own evaluation: **measure** every choice on it.
 
 ## CPU or GPU
 

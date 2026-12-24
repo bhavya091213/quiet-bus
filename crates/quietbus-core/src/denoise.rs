@@ -1,19 +1,55 @@
 //! Noise removal interface. Implementations arrive in a later milestone.
 
-/// How hard noise removal works. Neural models add delay that no processor can
-/// remove, because they need to hear a little of what comes next.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Strength {
-    /// No noise removal and no added delay.
-    Off,
-    /// Turns down steady noise (fan, AC, hum) using a sample of the room.
-    /// No look-ahead, so the mic path can stay under 10 ms.
+/// A neural noise removal model the user can pick.
+///
+/// Every model hears a little of what comes next, which adds delay that no
+/// processor can remove. The real figure comes from
+/// [`Denoiser::latency_frames`], never from this list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NeuralModel {
+    /// No neural model. Keeps the mic path under 10 ms.
     #[default]
-    Instant,
-    /// Small neural model, about 20 ms of delay.
-    Light,
-    /// Larger neural model, about 40 ms of delay. Best on keyboards and voices.
-    Strong,
+    None,
+    /// RNNoise: smallest and cheapest, about 20 ms.
+    RnNoise,
+    /// DeepFilterNet3: much cleaner, about 40 ms.
+    DeepFilterNet3,
+    /// DPDFNet-2 at 48 kHz: heavier than DeepFilterNet3, about 40 ms.
+    DpdfNet2,
+    /// DPDFNet-8 at 48 kHz: the heaviest option.
+    DpdfNet8,
+}
+
+/// Everything a user can change about noise removal on one strip.
+///
+/// The room profile and a neural model can run together: the profile first
+/// takes out steady noise, then the model handles the rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DenoiseSettings {
+    /// Turn down steady noise (fan, AC, hum) using a sample of the room.
+    /// Adds no look-ahead delay.
+    pub room_profile: bool,
+    /// How much the room profile may remove, from 0.0 to 1.0.
+    pub room_amount: f32,
+    /// Neural model to run after the room profile.
+    pub model: NeuralModel,
+    /// How much of the model's result to use, from 0.0 to 1.0.
+    pub model_amount: f32,
+    /// Where the neural model runs.
+    pub compute: ComputeTarget,
+}
+
+impl Default for DenoiseSettings {
+    fn default() -> Self {
+        Self {
+            room_profile: true,
+            room_amount: 0.7,
+            model: NeuralModel::None,
+            model_amount: 1.0,
+            compute: ComputeTarget::Auto,
+        }
+    }
 }
 
 /// Where a neural model runs. EQ and dynamics always run on the CPU.
