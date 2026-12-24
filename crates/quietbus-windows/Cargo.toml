@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 quietbus-core.workspace = true
+rtrb = "0.3"
 
 [target."cfg(windows)".dependencies]
 # The #[implement] macro names this crate directly.

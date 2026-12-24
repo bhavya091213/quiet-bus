@@ -111,6 +111,33 @@ impl WireFormat {
         }
     }
 
+    /// Mixes a device buffer down to interleaved stereo. Four, six and eight
+    /// channels are taken as quad, 5.1 and 7.1 in Windows' usual order. Other
+    /// layouts give their first two channels.
+    pub(crate) fn read_stereo(self, data: &[u8], stereo: &mut [f32]) {
+        let size = self.encoding.bytes();
+        for (output, frame) in stereo
+            .chunks_exact_mut(2)
+            .zip(data.chunks_exact(self.bytes_per_frame()))
+        {
+            let at = |channel: usize| {
+                frame
+                    .get(channel * size..(channel + 1) * size)
+                    .map_or(0.0, |bytes| self.encoding.decode(bytes))
+            };
+            let (centre, left, right) = match self.channels {
+                4 => (0.0, at(2), at(3)),
+                6 => (at(2), at(4), at(5)),
+                8 => (at(2), at(4) + at(6), at(5) + at(7)),
+                _ => (0.0, 0.0, 0.0),
+            };
+            let second = if self.channels == 1 { at(0) } else { at(1) };
+            let half_power = std::f32::consts::FRAC_1_SQRT_2;
+            output[0] = at(0) + half_power * (centre + left);
+            output[1] = second + half_power * (centre + right);
+        }
+    }
+
     /// Fills a device buffer from mono or stereo audio. Mono plays on both sides
     /// of the pair, a mono device gets the average, and other channels are silent.
     pub(crate) fn write_pair(
@@ -222,5 +249,22 @@ mod tests {
         let mut heard = [9.0; 2];
         format(Encoding::I16, 1).read_channel(&[1, 2, 3, 4], 1, &mut heard);
         assert_eq!(heard, [0.0; 2]);
+    }
+
+    #[test]
+    fn surround_and_mono_become_stereo() {
+        let mix = |channels: u16, frame: &[f32]| {
+            let format = WireFormat::new(Encoding::F32, channels, 48_000, channels * 4).unwrap();
+            let bytes: Vec<u8> = frame.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let mut stereo = [0.0; 2];
+            format.read_stereo(&bytes, &mut stereo);
+            stereo
+        };
+        assert_eq!(mix(1, &[0.5]), [0.5, 0.5]);
+        assert_eq!(mix(2, &[0.5, -0.5]), [0.5, -0.5]);
+        assert_eq!(mix(3, &[0.1, 0.2, 0.9]), [0.1, 0.2]);
+        // The low-frequency channel, the fourth, is left out.
+        let [left, right] = mix(6, &[0.1, 0.2, 1.0, 9.0, 1.0, 0.0]);
+        assert!((left - 1.514_2).abs() < 1e-3 && (right - 0.907_1).abs() < 1e-3);
     }
 }

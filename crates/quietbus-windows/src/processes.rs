@@ -58,6 +58,10 @@ impl ProcessTable {
         Ok(Self(table))
     }
 
+    pub(crate) fn ids(&self) -> Vec<u32> {
+        self.0.keys().copied().collect()
+    }
+
     /// `None` when the process was not running at the time of the snapshot.
     pub(crate) fn facts(&self, pid: u32) -> Option<ProcessFacts> {
         let (parent, file) = self.0.get(&pid)?;

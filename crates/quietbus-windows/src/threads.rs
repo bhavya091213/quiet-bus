@@ -3,10 +3,12 @@
 
 use std::marker::PhantomData;
 
+use std::thread::ScopedJoinHandle;
+
 use quietbus_core::platform::PlatformError;
 use windows::core::{w, Error};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, GetCurrentThread,
     SetEvent, SetThreadPriority, WaitForMultipleObjects, WaitForSingleObject,
@@ -18,7 +20,7 @@ use crate::wasapi::os_error;
 
 /// Windows does not promise a wake when a device disappears, so audio threads
 /// look for themselves this often.
-const DEVICE_CHECK_MS: u32 = 200;
+pub(crate) const DEVICE_CHECK_MS: u32 = 200;
 
 /// Keeps COM running on this thread.
 pub(crate) struct Com(PhantomData<*const ()>);
@@ -89,9 +91,14 @@ impl Event {
 
     /// Waits until either is set. True when `self` is.
     pub(crate) fn wait_or(&self, other: &Self) -> bool {
+        self.wait_or_for(other, u32::MAX) == Some(true)
+    }
+
+    /// Like `wait_or`, but gives up after `milliseconds` with `None`.
+    pub(crate) fn wait_or_for(&self, other: &Self, milliseconds: u32) -> Option<bool> {
         // SAFETY: both handles are open for as long as the borrows live.
-        let woken = unsafe { WaitForMultipleObjects(&[self.0, other.0], false, u32::MAX) };
-        woken == WAIT_OBJECT_0
+        let woken = unsafe { WaitForMultipleObjects(&[self.0, other.0], false, milliseconds) };
+        (woken != WAIT_TIMEOUT).then_some(woken == WAIT_OBJECT_0)
     }
 }
 
@@ -148,8 +155,10 @@ impl Drop for AudioPriority {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wake {
     Stop,
-    /// The device has work, or it is time to check that it still exists.
+    /// The device has work.
     Audio,
+    /// Nothing happened for a while. Time to check that the device still exists.
+    Check,
 }
 
 /// Waits for the device or for `stop`.
@@ -158,9 +167,35 @@ pub(crate) fn next_wake(stop: &Event, wake: &Event) -> Result<Wake, Error> {
     let woken = unsafe { WaitForMultipleObjects(&[stop.0, wake.0], false, DEVICE_CHECK_MS) };
     if woken == WAIT_OBJECT_0 {
         Ok(Wake::Stop)
-    } else if woken.0 == WAIT_OBJECT_0.0 + 1 || woken == WAIT_TIMEOUT {
+    } else if woken.0 == WAIT_OBJECT_0.0 + 1 {
         Ok(Wake::Audio)
+    } else if woken == WAIT_TIMEOUT {
+        Ok(Wake::Check)
     } else {
         Err(Error::from_thread())
     }
+}
+
+pub(crate) type Outcome = Result<(), PlatformError>;
+
+/// Prepares a thread for audio, and stops the other one when this one is done.
+pub(crate) fn audio_thread(stop: &Event, work: impl FnOnce() -> Outcome) -> Outcome {
+    let _stop = SetOnDrop(stop);
+    let _com = Com::join(COINIT_MULTITHREADED)?;
+    let _priority = AudioPriority::raise();
+    work()
+}
+
+pub(crate) fn finish(thread: ScopedJoinHandle<'_, Outcome>) -> Outcome {
+    thread
+        .join()
+        .unwrap_or_else(|_| Err(stopped_unexpectedly()))
+}
+
+pub(crate) fn thread_error(error: &std::io::Error) -> PlatformError {
+    PlatformError::Os(format!("starting an audio thread: {error}"))
+}
+
+pub(crate) fn stopped_unexpectedly() -> PlatformError {
+    PlatformError::Os("the audio thread stopped unexpectedly".into())
 }

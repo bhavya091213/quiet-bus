@@ -106,6 +106,7 @@ impl RenderFill {
 pub(crate) struct ZeroWatch {
     zeros: usize,
     limit: usize,
+    sample_rate: usize,
 }
 
 impl ZeroWatch {
@@ -113,16 +114,24 @@ impl ZeroWatch {
         Self {
             zeros: 0,
             limit: sample_rate as usize * NO_SIGNAL_SECONDS,
+            sample_rate: sample_rate as usize,
         }
     }
 
-    /// Hears a block and says whether the signal is missing.
-    pub(crate) fn hear(&mut self, mono: &[f32]) -> bool {
-        self.zeros = if mono.iter().all(|sample| *sample == 0.0) {
-            self.zeros.saturating_add(mono.len())
+    /// Hears a block of `frames` and says whether the signal is missing.
+    pub(crate) fn hear(&mut self, block: &[f32], frames: usize) -> bool {
+        self.zeros = if block.iter().all(|sample| *sample == 0.0) {
+            self.zeros.saturating_add(frames)
         } else {
             0
         };
+        self.zeros >= self.limit
+    }
+
+    /// No audio came for this long, which counts as zeros.
+    pub(crate) fn pass(&mut self, milliseconds: u32) -> bool {
+        let frames = self.sample_rate * milliseconds as usize / 1_000;
+        self.zeros = self.zeros.saturating_add(frames);
         self.zeros >= self.limit
     }
 }
@@ -228,12 +237,20 @@ mod tests {
     }
 
     #[test]
+    fn missing_audio_counts_as_zeros() {
+        let mut watch = ZeroWatch::new(48_000);
+        assert!(!watch.pass(1_900));
+        assert!(watch.pass(100));
+        assert!(!watch.hear(&[0.1, 0.0], 1));
+    }
+
+    #[test]
     fn two_seconds_of_zeros_is_no_signal_until_sound_returns() {
         let mut watch = ZeroWatch::new(1_000);
-        assert!(!watch.hear(&[0.0; 1_999]));
-        assert!(watch.hear(&[0.0]));
-        assert!(!watch.hear(&[0.0, 1e-9]));
-        assert!(!watch.hear(&[0.0; 1_999]));
+        assert!(!watch.hear(&[0.0; 1_999], 1_999));
+        assert!(watch.hear(&[0.0], 1));
+        assert!(!watch.hear(&[0.0, 1e-9], 2));
+        assert!(!watch.hear(&[0.0; 1_999], 1_999));
     }
 
     #[test]

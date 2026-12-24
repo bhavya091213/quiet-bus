@@ -5,7 +5,7 @@
 
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle, ScopedJoinHandle};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use quietbus_core::bridge::{clock_bridge, BridgeConfig, BridgeReader, BridgeWriter};
@@ -16,17 +16,17 @@ use quietbus_core::platform::{
 use quietbus_core::processor::BlockProcessor;
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
-use crate::capture::Capture;
+use crate::capture::{Capture, Pick};
 pub(crate) use crate::consent::{permission, request_permission};
 use crate::devices;
 use crate::health::Health;
 use crate::render::{Layout, Render, RenderSource};
-use crate::threads::{AudioPriority, Com, Event, SetOnDrop};
+use crate::threads::{
+    audio_thread, finish, stopped_unexpectedly, thread_error, Com, Event, Outcome, SetOnDrop,
+};
 use crate::timing::{bridge_block, bridge_target_ms, fixed_delay_ms, Retries};
 
 const RETRY_PAUSE_MS: u32 = 100;
-
-type Outcome = Result<(), PlatformError>;
 
 pub(crate) fn start(
     route: MicRoute,
@@ -97,7 +97,7 @@ impl Drop for MicStream {
 
 /// Reports an end even if the control thread panics, for example in the
 /// processor factory. An earlier reason is kept.
-struct EndOnDrop<'a>(&'a Health);
+pub(crate) struct EndOnDrop<'a>(pub(crate) &'a Health);
 
 impl Drop for EndOnDrop<'_> {
     fn drop(&mut self) {
@@ -163,7 +163,7 @@ impl Session {
         factory: &mut ProcessorFactory,
         health: &Health,
     ) -> Result<Self, PlatformError> {
-        let capture = Capture::open(&route.input, route.input_channel)?;
+        let capture = Capture::open(&route.input, Pick::Channel(route.input_channel.into()))?;
         let layout = Layout {
             source_channels: 1,
             first_channel: 0,
@@ -186,7 +186,7 @@ impl Session {
         })?;
         let processor_ms = processor.latency_frames() as f32 * 1_000.0 / MIC_SAMPLE_RATE;
         health.begin(
-            reader.monitor(),
+            Some(reader.monitor()),
             fixed_delay_ms(capture.period_ms(), processor_ms),
         );
         Ok(Self {
@@ -232,20 +232,6 @@ impl Session {
     }
 }
 
-/// Prepares a thread for audio, and stops the other one when this one is done.
-fn audio_thread(stop: &Event, work: impl FnOnce() -> Outcome) -> Outcome {
-    let _stop = SetOnDrop(stop);
-    let _com = Com::join(COINIT_MULTITHREADED)?;
-    let _priority = AudioPriority::raise();
-    work()
-}
-
-fn finish(thread: ScopedJoinHandle<'_, Outcome>) -> Outcome {
-    thread
-        .join()
-        .unwrap_or_else(|_| Err(stopped_unexpectedly()))
-}
-
 /// The clean voice, made on the output's clock.
 struct MicSource {
     reader: BridgeReader,
@@ -257,12 +243,4 @@ impl RenderSource for MicSource {
         self.reader.read(mono);
         self.processor.process(mono);
     }
-}
-
-fn thread_error(error: &std::io::Error) -> PlatformError {
-    PlatformError::Os(format!("starting an audio thread: {error}"))
-}
-
-fn stopped_unexpectedly() -> PlatformError {
-    PlatformError::Os("the audio thread stopped unexpectedly".into())
 }

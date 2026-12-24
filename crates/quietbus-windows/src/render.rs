@@ -1,5 +1,5 @@
 //! Plays a source on a device. The mic path uses it for the virtual cable, and
-//! the app bus can use it for the speakers.
+//! the app bus uses it for the speakers.
 #![allow(unsafe_code)]
 
 use std::slice;
@@ -73,6 +73,10 @@ impl Render {
         self.open.format.sample_rate
     }
 
+    pub(crate) fn channels(&self) -> usize {
+        self.open.format.channels
+    }
+
     pub(crate) fn period_frames(&self) -> u32 {
         self.open.period_frames
     }
@@ -105,7 +109,7 @@ impl Render {
             self.service.ReleaseBuffer(fill.level(), silent)?;
             self.open.client.Start()?;
         }
-        while next_wake(stop, &self.open.wake)? == Wake::Audio {
+        while next_wake(stop, &self.open.wake)? != Wake::Stop {
             // SAFETY: the client is initialised. An unplugged device fails here.
             let waiting = unsafe { self.open.client.GetCurrentPadding()? };
             let (frames, ran_empty) = fill.on_wake(waiting);

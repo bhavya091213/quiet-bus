@@ -44,6 +44,7 @@ name = "quietbus-windows"
 version = "0.1.0"
 dependencies = [
  "quietbus-core",
+ "rtrb",
  "windows",
  "windows-core",
 ]

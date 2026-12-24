@@ -25,6 +25,11 @@ impl Meters {
         self.queued_ms.store(queued.to_bits(), Ordering::Relaxed);
     }
 
+    /// Nothing arrived for a while.
+    pub(crate) fn nothing_arrived(&self) {
+        self.no_signal.store(true, Ordering::Relaxed);
+    }
+
     /// Audio arrived; `no_signal` when it has been exact zeros for a while.
     pub(crate) fn audio_arrived(&self, no_signal: bool) {
         self.no_signal.store(no_signal, Ordering::Relaxed);
@@ -54,11 +59,12 @@ impl Health {
         Arc::clone(&self.meters)
     }
 
-    /// New devices are open. The state is "starting" until audio arrives.
-    pub(crate) fn begin(&self, bridge: BridgeMonitor, fixed_ms: f32) {
+    /// New devices are open. An output that mixes has no bridge of its own.
+    /// The state is "starting" until audio arrives.
+    pub(crate) fn begin(&self, bridge: Option<BridgeMonitor>, fixed_ms: f32) {
         self.pause();
         let mut session = self.lock();
-        session.bridge = Some(bridge);
+        session.bridge = bridge;
         session.fixed_ms = fixed_ms;
     }
 
@@ -104,9 +110,11 @@ impl Health {
             dropouts: self.meters.lost.load(Ordering::Relaxed)
                 + session.earlier_dropouts
                 + bridge.map_or(0, BridgeMonitor::dropouts),
-            latency_ms: bridge
-                .filter(|_| flowing)
-                .map_or(0.0, |b| session.fixed_ms + b.delay_ms() + queued),
+            latency_ms: if flowing {
+                session.fixed_ms + bridge.map_or(0.0, BridgeMonitor::delay_ms) + queued
+            } else {
+                0.0
+            },
         }
     }
 
@@ -145,11 +153,14 @@ mod tests {
         let health = Health::default();
         assert_eq!(health.state(), StreamState::Starting);
         let (_writer, reader) = bridge();
-        health.begin(reader.monitor(), 1.0);
+        health.begin(Some(reader.monitor()), 1.0);
         assert_eq!(health.state(), StreamState::Starting);
         health.meters().audio_arrived(false);
         assert_eq!(health.state(), StreamState::Running);
         health.meters().audio_arrived(true);
+        assert_eq!(health.state(), StreamState::NoSignal);
+        health.meters().audio_arrived(false);
+        health.meters().nothing_arrived();
         assert_eq!(health.state(), StreamState::NoSignal);
         health.pause();
         assert_eq!(health.state(), StreamState::Starting);
@@ -164,7 +175,7 @@ mod tests {
         let health = Health::default();
         for expected in [1, 2] {
             let (mut writer, mut reader) = bridge();
-            health.begin(reader.monitor(), 0.0);
+            health.begin(Some(reader.monitor()), 0.0);
             drop_once(&mut writer, &mut reader);
             assert_eq!(health.stats().dropouts, expected);
         }
@@ -177,7 +188,7 @@ mod tests {
     fn delay_is_the_sum_of_its_parts_and_only_while_audio_flows() {
         let health = Health::default();
         let (mut writer, mut reader) = bridge();
-        health.begin(reader.monitor(), 4.0);
+        health.begin(Some(reader.monitor()), 4.0);
         writer.write(&[0.5; 512]);
         reader.read(&mut [0.0; 128]);
         health.meters().set_queued_ms(3.0);

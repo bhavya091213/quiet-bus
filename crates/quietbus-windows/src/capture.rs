@@ -1,4 +1,4 @@
-//! Records one channel of a device into the clock bridge.
+//! Records a microphone, a cable or an app into the clock bridge.
 #![allow(unsafe_code)]
 
 use std::{ptr, slice};
@@ -11,19 +11,45 @@ use windows::Win32::Media::Audio::{
 };
 
 use crate::health::Meters;
-use crate::threads::{next_wake, Event, Wake};
+use crate::threads::{next_wake, Event, Wake, DEVICE_CHECK_MS};
 use crate::timing::{milliseconds, ZeroWatch};
 use crate::wasapi::{device_error, open_client, OpenClient};
 
 /// Frames converted at a time, on the stack.
 const CHUNK: usize = 256;
 
+/// What to take from each frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    /// One zero-based channel, as mono.
+    Channel(usize),
+    /// Everything, mixed to stereo.
+    Stereo,
+}
+
+impl Pick {
+    const fn channels(self) -> usize {
+        match self {
+            Self::Channel(_) => 1,
+            Self::Stereo => 2,
+        }
+    }
+
+    /// The chosen channel, when the device does not have it.
+    fn missing_from(self, channels: usize) -> Option<usize> {
+        match self {
+            Self::Channel(channel) if channel >= channels => Some(channel),
+            _ => None,
+        }
+    }
+}
+
 /// An open input that has not started.
 pub(crate) struct Capture {
     // Fields drop in order: the service before the client that made it.
     service: IAudioCaptureClient,
     open: OpenClient,
-    channel: usize,
+    pick: Pick,
     id: DeviceId,
 }
 
@@ -35,10 +61,17 @@ unsafe impl Send for Capture {}
 impl Capture {
     /// Opens a device. The calling thread must have joined the multithreaded
     /// apartment.
-    pub(crate) fn open(id: &DeviceId, channel: u16) -> Result<Self, PlatformError> {
-        let open = open_client(id, None)?;
-        let channel = usize::from(channel);
-        if channel >= open.format.channels {
+    pub(crate) fn open(id: &DeviceId, pick: Pick) -> Result<Self, PlatformError> {
+        Self::from_client(open_client(id, None)?, id, pick)
+    }
+
+    /// Wraps an initialised client. `id` is only used to report errors.
+    pub(crate) fn from_client(
+        open: OpenClient,
+        id: &DeviceId,
+        pick: Pick,
+    ) -> Result<Self, PlatformError> {
+        if let Some(channel) = pick.missing_from(open.format.channels) {
             return Err(PlatformError::Unsupported(format!(
                 "input {} was chosen, but this device has {}",
                 channel + 1,
@@ -50,7 +83,7 @@ impl Capture {
         Ok(Self {
             service,
             open,
-            channel,
+            pick,
             id: id.clone(),
         })
     }
@@ -88,7 +121,16 @@ impl Capture {
         let mut first = true;
         // SAFETY: the client is initialised and its event is set.
         unsafe { self.open.client.Start()? };
-        while next_wake(stop, &self.open.wake)? == Wake::Audio {
+        loop {
+            match next_wake(stop, &self.open.wake)? {
+                Wake::Stop => break,
+                Wake::Audio => {}
+                Wake::Check => {
+                    if zeros.pass(DEVICE_CHECK_MS) {
+                        meters.nothing_arrived();
+                    }
+                }
+            }
             while self.packet(writer, meters, &mut zeros, first)? {
                 first = false;
             }
@@ -119,21 +161,25 @@ impl Capture {
         }
         let format = self.open.format;
         let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
-        let mut mono = [0.0; CHUNK];
+        let mut samples = [0.0; 2 * CHUNK];
+        let channels = self.pick.channels();
         let mut left = frames as usize;
         let mut offset = 0;
         let mut no_signal = false;
         while left > 0 {
             let count = left.min(CHUNK);
-            let block = &mut mono[..count];
+            let block = &mut samples[..count * channels];
             if !silent {
                 let size = format.bytes_per_frame();
                 // SAFETY: GetBuffer returned `frames` whole frames at `data`,
                 // valid until ReleaseBuffer, and offset + count <= frames.
                 let bytes = unsafe { slice::from_raw_parts(data.add(offset * size), count * size) };
-                format.read_channel(bytes, self.channel, block);
+                match self.pick {
+                    Pick::Channel(channel) => format.read_channel(bytes, channel, block),
+                    Pick::Stereo => format.read_stereo(bytes, block),
+                }
             }
-            no_signal = zeros.hear(block);
+            no_signal = zeros.hear(block, count);
             writer.write(block);
             offset += count;
             left -= count;
