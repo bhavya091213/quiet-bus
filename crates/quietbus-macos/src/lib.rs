@@ -1,6 +1,16 @@
 //! macOS backend, built on Core Audio. Empty on other systems.
 #![cfg(target_os = "macos")]
 
+mod apps;
+mod devices;
+mod hal;
+mod io;
+mod mic;
+mod mic_io;
+mod permission;
+mod session;
+mod watch;
+
 use quietbus_core::platform::{
     ActiveStream, AppAudioMethod, AppBus, AudioApp, Device, MicPermission, MicRoute, OutputTarget,
     Platform, PlatformError, ProcessorFactory, VirtualCable,
@@ -16,39 +26,40 @@ impl Platform for MacPlatform {
     }
 
     fn changes(&self) -> u64 {
-        0
+        watch::changes()
     }
 
     fn devices(&self) -> Result<Vec<Device>, PlatformError> {
-        Err(PlatformError::NotImplemented("listing devices"))
+        devices::list()
     }
 
     fn audio_apps(&self) -> Result<Vec<AudioApp>, PlatformError> {
-        Err(PlatformError::NotImplemented("listing apps"))
+        apps::list()
     }
 
     fn virtual_mic(&self) -> Result<Option<VirtualCable>, PlatformError> {
-        Err(PlatformError::NotImplemented("finding a virtual mic"))
+        Ok(devices::mic_cable(&devices::list()?))
     }
 
     fn app_cables(&self) -> Result<Vec<VirtualCable>, PlatformError> {
-        Err(PlatformError::NotImplemented("listing cables"))
+        // Apps are captured directly here, so they need no cable.
+        Ok(Vec::new())
     }
 
     fn mic_permission(&self) -> MicPermission {
-        MicPermission::Unknown
+        permission::status()
     }
 
     fn request_mic_permission(&self) -> Result<(), PlatformError> {
-        Err(PlatformError::NotImplemented("asking for the microphone"))
+        permission::request()
     }
 
     fn start_mic(
         &self,
-        _route: MicRoute,
-        _processor: ProcessorFactory,
+        route: MicRoute,
+        processor: ProcessorFactory,
     ) -> Result<Box<dyn ActiveStream>, PlatformError> {
-        Err(PlatformError::NotImplemented("the mic path"))
+        mic::start(route, self.virtual_mic()?.as_ref(), processor)
     }
 
     fn open_app_bus(
