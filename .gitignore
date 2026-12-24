@@ -1,0 +1,5 @@
+/target
+.DS_Store
+.env*
+*.wav
+/.claude/settings.local.json

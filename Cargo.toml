@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/bhavya091213/quietbus"
+
+[workspace.lints.rust]
+# Platform crates need FFI and opt in per module with a safety comment.
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[workspace.dependencies]
+quietbus-dsp = { path = "crates/quietbus-dsp" }
+quietbus-core = { path = "crates/quietbus-core" }
+quietbus-macos = { path = "crates/quietbus-macos" }
+quietbus-windows = { path = "crates/quietbus-windows" }

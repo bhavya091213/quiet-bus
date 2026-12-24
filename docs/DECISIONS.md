@@ -1,0 +1,62 @@
+# Decisions
+
+Platform facts below come from a web research pass in December 2026. Anything
+marked **measure** has no reliable published answer and needs a test on real
+hardware before we depend on it.
+
+## Product
+
+| Topic | Decision |
+|---|---|
+| Audience | Free for everyone, MIT licence |
+| Mic delay | As low as possible, under 10 ms without neural noise removal |
+| CPU | 1-2% of the machine |
+| Apps | Detect every app that plays audio; each gets its own strip |
+| Output | A virtual mic the user selects in Zoom, Discord or a game |
+| Crash | The user switches back to their real mic. No watchdog. |
+| Self-monitoring | Optional, later |
+
+## Noise removal has three levels
+
+| Level | How | Added delay | Good at |
+|---|---|---|---|
+| Instant | Per-band reduction from a sampled noise profile | none by design | fan, AC, hum |
+| Light | [RNNoise](https://github.com/xiph/rnnoise) (BSD-3) | about 20 ms | general noise |
+| Strong | [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) (MIT or Apache-2.0) | about 40 ms | keyboard and harder noise |
+
+Neural delay comes from the model's window and look-ahead, so a GPU cannot
+shorten it. Room echo needs its own evaluation: **measure** each level on it.
+
+## CPU or GPU
+
+EQ, de-essing, compression and limiting always run on the CPU. They cost little,
+and each sample depends on the one before it, which suits a GPU badly.
+
+The CPU/GPU switch applies to neural noise removal only. The CPU is the default.
+We found no evidence that a GPU helps a single voice in 10 ms blocks, and a game
+competes for the same GPU. **Measure** it under a real game load before
+recommending it to anyone.
+
+## Virtual mic
+
+- **macOS:** our own small driver built on [libASPL](https://github.com/gavv/libASPL)
+  (MIT). BlackHole is GPL-3.0, so its code would change our licence. Do not copy it.
+- **Windows:** [VB-CABLE](https://vb-audio.com/Cable/), installed by the user,
+  used unmodified. It is closed source. A custom driver needs a kernel driver,
+  an EV certificate and Microsoft's hardware program, so it is a later project.
+  Never ask users to turn on test signing: anti-cheat software objects to it.
+
+## App audio
+
+- **macOS:** Core Audio process taps can capture an app and mute the original.
+  Minimum macOS 14.4.
+- **Windows:** process loopback only copies the audio. The original keeps
+  playing, so an app must play into a virtual cable first. One cable is already
+  used for the mic, so this needs a second one.
+
+## Prior art
+
+[Splitwave](https://github.com/Horuse/Splitwave) (MIT, Rust) already covers much
+of this feature list on both systems. Quietbus exists to be smaller and faster.
+Read it before solving a platform problem from scratch, and keep its notice on
+anything borrowed.
