@@ -18,7 +18,7 @@ use crate::processes::ProcessTable;
 use crate::routing::{roots, Root};
 use crate::strip_health::StripHealth;
 use crate::threads::{audio_thread, stopped_unexpectedly, thread_error, Event, OnDrop, Outcome};
-use crate::timing::{bridge_block, bridge_target_ms, milliseconds, Retries};
+use crate::timing::{bridge_block, bridge_target_ms, milliseconds, Retries, Uptime};
 use crate::{apps, loopback, watch};
 
 /// How often a strip looks for changes. This is not an audio thread.
@@ -121,10 +121,11 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
     let mut opened = Some(opened);
     let mut feeds: Vec<Feed> = Vec::new();
     let mut retries = Retries::default();
-    let mut last_failure = Instant::now();
+    let mut uptime = Uptime::default();
     let mut seen = None;
     let mut playing = None;
     loop {
+        let look = Instant::now();
         // Read before looking, so a change during the look is seen next time.
         let changes = watch::changes();
         let ended = reap(&mut feeds);
@@ -132,7 +133,10 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
         if seen != Some(changes) || outcome.is_err() {
             seen = Some(changes);
             playing = None;
-            outcome = outcome.and(follow(source, place, &mut feeds, opened.is_some()));
+            outcome = outcome.and(follow(source, place, quit, &mut feeds, opened.is_some()));
+        }
+        if outcome.is_ok() {
+            uptime.works(Instant::now());
         }
         match (outcome, opened.take()) {
             // `start` is waiting, unless its thread is gone.
@@ -143,11 +147,10 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
             }
             (Ok(()), None) => {}
             (Err(error), None) => {
-                if !retries.again(&error, last_failure.elapsed()) {
+                if !retries.again(&error, uptime.failed(look)) {
                     place.health.end(error);
                     return;
                 }
-                last_failure = Instant::now();
                 seen = None;
             }
         }
@@ -178,8 +181,15 @@ fn reap(feeds: &mut Vec<Feed>) -> Option<PlatformError> {
         .next()
 }
 
-/// Opens what is missing and closes what is no longer wanted.
-fn follow(source: &Source, place: &Place, feeds: &mut Vec<Feed>, is_first: bool) -> Outcome {
+/// Opens what is missing and closes what is no longer wanted. Stops early when
+/// `quit` is set.
+fn follow(
+    source: &Source,
+    place: &Place,
+    quit: &Event,
+    feeds: &mut Vec<Feed>,
+    is_first: bool,
+) -> Outcome {
     let wanted = match source {
         Source::Cable(_) => vec![None],
         Source::App(app, _) => {
@@ -194,8 +204,11 @@ fn follow(source: &Source, place: &Place, feeds: &mut Vec<Feed>, is_first: bool)
     };
     feeds.retain(|feed| wanted.contains(&feed.root));
     for root in wanted {
+        if quit.wait(0) {
+            return Ok(());
+        }
         if feeds.iter().all(|feed| feed.root != root) {
-            feeds.push(Feed::open(source, root, place)?);
+            feeds.push(Feed::open(source, root, place, quit)?);
         }
     }
     Ok(())
@@ -226,10 +239,15 @@ struct Feed {
 }
 
 impl Feed {
-    fn open(source: &Source, root: Option<Root>, place: &Place) -> Result<Self, PlatformError> {
+    fn open(
+        source: &Source,
+        root: Option<Root>,
+        place: &Place,
+        quit: &Event,
+    ) -> Result<Self, PlatformError> {
         let capture = match (source, root) {
             (Source::App(_, cable), Some(root)) => {
-                Capture::from_client(loopback::open_process(root.pid)?, cable, Pick::Stereo)?
+                Capture::from_client(loopback::open_process(root.pid, quit)?, cable, Pick::Stereo)?
             }
             (Source::App(_, id) | Source::Cable(id), _) => Capture::open(id, Pick::Stereo)?,
         };
@@ -287,9 +305,13 @@ impl Feed {
         let Some(thread) = self.thread.take() else {
             return Ok(());
         };
-        let outcome = thread.join();
+        let outcome = thread
+            .join()
+            .unwrap_or_else(|_| Err(stopped_unexpectedly()));
+        // It stopped by itself, so the listener hears a gap.
+        self.health.interrupted(outcome.is_err());
         self.strip.remove(&self.health);
-        outcome.unwrap_or_else(|_| Err(stopped_unexpectedly()))
+        outcome
     }
 }
 

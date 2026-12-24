@@ -1,6 +1,6 @@
 //! Buffer sizes, delay and retry decisions. No OS calls, so it is tested anywhere.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use quietbus_core::platform::{PlatformError, MIC_SAMPLE_RATE};
 use quietbus_core::processor::BlockProcessor;
@@ -71,42 +71,6 @@ pub(crate) fn fixed_delay_ms(capture_period_ms: f32, processor_ms: f32) -> f32 {
     capture_period_ms * 0.5 + processor_ms + RENDER_ENGINE_MS
 }
 
-/// Decides how much audio waits in the render buffer.
-///
-/// It starts with one period plus a small guard. The engine takes one period per
-/// wake, so the guard is still there each time. An empty buffer means a wake was
-/// missed and the listener heard a gap; the guard then grows for good.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RenderFill {
-    level: u32,
-    step: u32,
-    capacity: u32,
-}
-
-impl RenderFill {
-    pub(crate) fn new(period: u32, capacity: u32) -> Self {
-        Self {
-            level: (period + (period / 4).max(1)).min(capacity),
-            step: (period / 2).max(1),
-            capacity,
-        }
-    }
-
-    /// Frames that wait after each write.
-    pub(crate) fn level(&self) -> u32 {
-        self.level
-    }
-
-    /// Frames to write now, and whether the buffer had run empty.
-    pub(crate) fn on_wake(&mut self, waiting: u32) -> (u32, bool) {
-        let ran_empty = waiting == 0;
-        if ran_empty {
-            self.level = self.level.saturating_add(self.step).min(self.capacity);
-        }
-        (self.level.saturating_sub(waiting), ran_empty)
-    }
-}
-
 /// Notices a source that sends nothing but exact zeros.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ZeroWatch {
@@ -166,9 +130,31 @@ impl Retries {
     }
 }
 
+/// Measures how long a stream worked before it failed. Time spent opening
+/// devices does not count, because a slow failure is still a failure.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Uptime {
+    since: Option<Instant>,
+}
+
+impl Uptime {
+    /// Everything is open and works.
+    pub(crate) fn works(&mut self, now: Instant) {
+        self.since.get_or_insert(now);
+    }
+
+    /// Something failed. `attempt` is when the look that found it began.
+    pub(crate) fn failed(&mut self, attempt: Instant) -> Duration {
+        self.since.take().map_or(Duration::ZERO, |since| {
+            attempt.saturating_duration_since(since)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fill::RenderFill;
     use quietbus_core::platform::DeviceId;
 
     fn periods(default: u32, fundamental: u32, min: u32, max: u32) -> EnginePeriods {
@@ -216,7 +202,7 @@ mod tests {
     fn small_periods_fit_the_delay_goal_on_paper() {
         let period = 128;
         let period_ms = milliseconds(period, 48_000);
-        let queued = milliseconds(RenderFill::new(period, 1_056).level(), 48_000);
+        let queued = milliseconds(RenderFill::new(period, 1_056, 48_000).level(), 48_000);
         let total = fixed_delay_ms(period_ms, 0.0) + bridge_target_ms(period_ms) + queued;
         // The bridge's filter adds a little more, which it reports itself.
         assert!(total < 9.0, "{total} ms");
@@ -233,26 +219,6 @@ mod tests {
         }
         assert_eq!(processor_ms(&Delays(480)), 10.0);
         assert_eq!(processor_ms(&Delays(0)), 0.0);
-    }
-
-    #[test]
-    fn steady_wakes_write_one_period_and_keep_the_guard() {
-        let mut fill = RenderFill::new(128, 1_056);
-        assert_eq!(fill.level(), 160);
-        for _ in 0..100 {
-            assert_eq!(fill.on_wake(32), (128, false));
-        }
-        assert_eq!(fill.on_wake(160), (0, false));
-        assert_eq!(fill.on_wake(400), (0, false));
-    }
-
-    #[test]
-    fn missed_wakes_grow_the_guard_up_to_the_buffer() {
-        let mut fill = RenderFill::new(128, 256);
-        assert_eq!(fill.on_wake(0), (224, true));
-        assert_eq!(fill.on_wake(0), (256, true));
-        assert_eq!(fill.on_wake(0), (256, true));
-        assert_eq!(RenderFill::new(480, 480).level(), 480);
     }
 
     #[test]
@@ -289,5 +255,34 @@ mod tests {
         assert!(!retries.again(&PlatformError::PermissionDenied, HEALTHY_RUN));
         let unsupported = PlatformError::Unsupported("channel".into());
         assert!(!retries.again(&unsupported, HEALTHY_RUN));
+    }
+
+    #[test]
+    fn time_spent_opening_is_not_time_that_worked() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut uptime = Uptime::default();
+        assert_eq!(uptime.failed(after(5)), Duration::ZERO);
+        uptime.works(after(5));
+        uptime.works(after(9));
+        assert_eq!(uptime.failed(after(10)), Duration::from_secs(5));
+        assert_eq!(uptime.failed(after(15)), Duration::ZERO);
+    }
+
+    #[test]
+    fn slow_failures_to_open_still_run_out_of_attempts() {
+        let error = PlatformError::Os("Windows did not answer".into());
+        let mut now = Instant::now();
+        let (mut uptime, mut retries) = (Uptime::default(), Retries::default());
+        uptime.works(now);
+        let mut attempts = 0;
+        loop {
+            now += Duration::from_secs(5);
+            if !retries.again(&error, uptime.failed(now)) {
+                break;
+            }
+            attempts += 1;
+        }
+        assert_eq!(attempts, MAX_ATTEMPTS);
     }
 }

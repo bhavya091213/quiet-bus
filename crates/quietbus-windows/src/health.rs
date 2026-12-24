@@ -78,6 +78,15 @@ impl Health {
         }
     }
 
+    /// The devices closed while audio was wanted, and will open again. If they
+    /// had been open, the listener hears a gap, so it counts as a dropout.
+    pub(crate) fn interrupted(&self, were_open: bool) {
+        self.pause();
+        if were_open {
+            self.meters.count_loss();
+        }
+    }
+
     /// The stream is over for good. The first reason wins.
     pub(crate) fn end(&self, error: PlatformError) {
         self.pause();
@@ -88,10 +97,11 @@ impl Health {
         if let Some(error) = &self.lock().ended {
             return StreamState::Ended(error.clone());
         }
-        if !self.meters.flowing.load(Ordering::Relaxed) {
-            StreamState::Starting
-        } else if self.meters.no_signal.load(Ordering::Relaxed) {
+        // First, because a device may open and then never send anything.
+        if self.meters.no_signal.load(Ordering::Relaxed) {
             StreamState::NoSignal
+        } else if !self.meters.flowing.load(Ordering::Relaxed) {
+            StreamState::Starting
         } else {
             StreamState::Running
         }
@@ -168,6 +178,29 @@ mod tests {
         health.end(PlatformError::Os("later".into()));
         let expected = StreamState::Ended(PlatformError::PermissionDenied);
         assert_eq!(health.state(), expected);
+    }
+
+    #[test]
+    fn a_device_that_never_sends_anything_has_no_signal() {
+        let health = Health::default();
+        health.begin(None, 0.0);
+        health.meters().nothing_arrived();
+        assert_eq!(health.state(), StreamState::NoSignal);
+        health.begin(None, 0.0);
+        assert_eq!(health.state(), StreamState::Starting);
+    }
+
+    #[test]
+    fn reopening_counts_one_dropout_if_audio_was_open() {
+        let health = Health::default();
+        health.begin(None, 0.0);
+        health.meters().audio_arrived(false);
+        health.interrupted(true);
+        assert_eq!(health.stats().dropouts, 1);
+        assert_eq!(health.state(), StreamState::Starting);
+        // Failing to open again is still the same gap.
+        health.interrupted(false);
+        assert_eq!(health.stats().dropouts, 1);
     }
 
     #[test]

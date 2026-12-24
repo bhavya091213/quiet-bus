@@ -26,6 +26,8 @@ mod denormals;
 #[cfg(windows)]
 mod devices;
 #[cfg(any(windows, test))]
+mod fill;
+#[cfg(any(windows, test))]
 mod health;
 #[cfg(windows)]
 mod loopback;

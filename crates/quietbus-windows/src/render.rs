@@ -6,13 +6,15 @@ use std::slice;
 
 use quietbus_core::platform::{DeviceId, PlatformError};
 use windows::core::{Error, Interface};
+use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::Media::Audio::{
     IAudioRenderClient, IAudioSessionControl, IAudioSessionControl2, AUDCLNT_BUFFERFLAGS_SILENT,
 };
 
+use crate::fill::{Progress, RenderFill, StallWatch};
 use crate::health::Meters;
 use crate::threads::{next_wake, Event, Wake};
-use crate::timing::{milliseconds, RenderFill};
+use crate::timing::milliseconds;
 use crate::wasapi::{device_error, open_client, OpenClient};
 
 /// Makes the audio to play. Runs on the audio thread, so it must not allocate,
@@ -98,8 +100,10 @@ impl Render {
         source: &mut dyn RenderSource,
         meters: &Meters,
     ) -> Result<(), Error> {
-        let mut fill = RenderFill::new(self.open.period_frames, self.open.buffer_frames);
         let rate = self.open.format.sample_rate;
+        let mut fill = RenderFill::new(self.open.period_frames, self.open.buffer_frames, rate);
+        let mut stall = StallWatch::default();
+        stall.wrote(fill.level());
         meters.set_queued_ms(milliseconds(fill.level(), rate));
         // SAFETY: the client is initialised and its event is set. The silence
         // fits the empty buffer, and the flag means its bytes are never read.
@@ -109,17 +113,32 @@ impl Render {
             self.service.ReleaseBuffer(fill.level(), silent)?;
             self.open.client.Start()?;
         }
-        while next_wake(stop, &self.open.wake)? != Wake::Stop {
+        loop {
+            let wake = next_wake(stop, &self.open.wake)?;
+            if wake == Wake::Stop {
+                break;
+            }
             // SAFETY: the client is initialised. An unplugged device fails here.
             let waiting = unsafe { self.open.client.GetCurrentPadding()? };
+            if wake == Wake::Audio {
+                stall.woken();
+            } else {
+                match stall.check(waiting) {
+                    Progress::Moving => {}
+                    Progress::Stalled => meters.count_loss(),
+                    // No allocation: this error carries only its code.
+                    Progress::Stuck => return Err(Error::from_hresult(ERROR_TIMEOUT.to_hresult())),
+                }
+            }
             let (frames, ran_empty) = fill.on_wake(waiting);
             if ran_empty {
                 meters.count_loss();
-                meters.set_queued_ms(milliseconds(fill.level(), rate));
             }
+            meters.set_queued_ms(milliseconds(fill.level(), rate));
             if frames > 0 {
                 self.write(frames, source)?;
             }
+            stall.wrote(waiting + frames);
         }
         // SAFETY: the client was started above.
         unsafe { self.open.client.Stop() }

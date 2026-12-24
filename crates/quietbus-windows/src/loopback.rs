@@ -37,30 +37,96 @@ const PERIOD_FRAMES: u32 = SAMPLE_RATE / 100;
 const PATIENCE_MS: u32 = 5_000;
 const DOING: &str = "capturing one app, which needs Windows build 20348 or newer";
 
-/// Wakes the thread that waits for the activation. It keeps its own reference to
-/// the event, so an answer that comes too late still finds it open.
+/// What to capture, for Windows to read while it works on the activation.
+///
+/// Microsoft does not say that Windows copies it before
+/// `ActivateAudioInterfaceAsync` returns, and its sample keeps it alive until the
+/// answer. Raw pointers, because the variant points to the target.
+struct Parameters {
+    target: *mut AUDIOCLIENT_ACTIVATION_PARAMS,
+    /// Dropping a PROPVARIANT frees what it points to with COM's allocator, and
+    /// the target is not from there.
+    variant: *mut ManuallyDrop<PROPVARIANT>,
+}
+
+// SAFETY: this is plain heap memory that holds no thread-bound object. Nothing
+// here touches it between `new` and `drop`, so any thread may free it.
+unsafe impl Send for Parameters {}
+// SAFETY: as above. A shared reference gives access to nothing.
+unsafe impl Sync for Parameters {}
+
+impl Parameters {
+    fn new(pid: u32) -> Self {
+        let target = Box::into_raw(Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        }));
+        let variant = Box::into_raw(Box::new(ManuallyDrop::new(PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_BLOB,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: PROPVARIANT_0_0_0 {
+                        blob: BLOB {
+                            cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                            pBlobData: target.cast(),
+                        },
+                    },
+                }),
+            },
+        })));
+        Self { target, variant }
+    }
+}
+
+impl Drop for Parameters {
+    fn drop(&mut self) {
+        // SAFETY: both pointers came from Box::into_raw in `new` and are freed
+        // only here. The variant's contents are not dropped with it.
+        unsafe {
+            drop(Box::from_raw(self.variant));
+            drop(Box::from_raw(self.target));
+        }
+    }
+}
+
+/// Wakes the thread that waits for the activation. It owns what Windows needs
+/// until then, so an answer that comes too late still finds all of it.
 #[implement(IActivateAudioInterfaceCompletionHandler)]
-struct Done(Arc<Event>);
+struct Done {
+    event: Arc<Event>,
+    _parameters: Parameters,
+}
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl {
     fn ActivateCompleted(
         &self,
         _: Ref<IActivateAudioInterfaceAsyncOperation>,
     ) -> windows::core::Result<()> {
-        self.0.set();
+        self.event.set();
         Ok(())
     }
 }
 
 /// Opens an event-driven capture of a process tree. The calling thread must have
-/// joined the multithreaded apartment.
-pub(crate) fn open_process(pid: u32) -> Result<OpenClient, PlatformError> {
+/// joined the multithreaded apartment. Gives up early when `quit` is set.
+pub(crate) fn open_process(pid: u32, quit: &Event) -> Result<OpenClient, PlatformError> {
     let done = Arc::new(Event::latch()?);
     let operation = request(pid, &done).map_err(|e| os_error(DOING, &e))?;
-    if !done.wait(PATIENCE_MS) {
-        return Err(PlatformError::Os(format!(
-            "{DOING}: Windows did not answer"
-        )));
+    let problem = match quit.wait_or_for(&done, PATIENCE_MS) {
+        Some(false) => None,
+        Some(true) => Some("it was stopped"),
+        None => Some("Windows did not answer"),
+    };
+    if let Some(problem) = problem {
+        return Err(PlatformError::Os(format!("{DOING}: {problem}")));
     }
     let wake = Event::pulse()?;
     let client = activated(&operation)
@@ -80,41 +146,21 @@ pub(crate) fn open_process(pid: u32) -> Result<OpenClient, PlatformError> {
 }
 
 fn request(pid: u32, done: &Arc<Event>) -> Result<IActivateAudioInterfaceAsyncOperation, Error> {
-    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
-        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                TargetProcessId: pid,
-                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-            },
-        },
-    };
-    // Dropping a PROPVARIANT frees what it points to, and this one points to the
-    // stack. It owns nothing, so never dropping it leaks nothing.
-    let variant = ManuallyDrop::new(PROPVARIANT {
-        Anonymous: PROPVARIANT_0 {
-            Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
-                vt: VT_BLOB,
-                wReserved1: 0,
-                wReserved2: 0,
-                wReserved3: 0,
-                Anonymous: PROPVARIANT_0_0_0 {
-                    blob: BLOB {
-                        cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
-                        pBlobData: (&raw mut params).cast(),
-                    },
-                },
-            }),
-        },
-    });
-    let handler: IActivateAudioInterfaceCompletionHandler = Done(Arc::clone(done)).into();
-    // SAFETY: the parameters live until the call returns. Microsoft's sample also
-    // keeps them on the stack, and its function may return before the answer.
+    let parameters = Parameters::new(pid);
+    let variant = parameters.variant.cast_const().cast();
+    let handler: IActivateAudioInterfaceCompletionHandler = Done {
+        event: Arc::clone(done),
+        _parameters: parameters,
+    }
+    .into();
+    // SAFETY: the parameters belong to the handler. Windows holds a reference to
+    // it until it has called it, so they stay valid until the activation is over,
+    // however long that takes and whether or not anyone still waits for it.
     unsafe {
         ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             &IAudioClient::IID,
-            Some(&raw const *variant),
+            Some(variant),
             &handler,
         )
     }

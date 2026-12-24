@@ -10,12 +10,20 @@ const FLUSH: u64 = 1 << 24;
 
 /// Changes the calling thread only. Call it once at the start of an audio thread
 /// that does nothing else, so no other code sees the setting.
+///
+/// Rust does not formally support this: it assumes the default setting, also
+/// after inline assembly. The risk accepted here is that a result too small to
+/// hear may differ between code the compiler works out in advance and code that
+/// runs. See "Flush-to-zero" in docs/DECISIONS.md.
 pub(crate) fn flush_to_zero() {
     #[cfg(target_arch = "x86_64")]
     {
         let mut control = 0_u32;
         // SAFETY: both instructions only access `control`, which is a valid,
-        // aligned u32, and the new value only adds two defined MXCSR bits.
+        // aligned u32, and the new value only adds two defined MXCSR bits. The
+        // register is not restored, which Rust does not formally allow. See the
+        // function's comment: this thread only runs audio code, and nothing there
+        // depends on denormal numbers.
         unsafe {
             std::arch::asm!("stmxcsr [{}]", in(reg) &raw mut control, options(nostack, preserves_flags));
             control |= FLUSH;
@@ -26,7 +34,8 @@ pub(crate) fn flush_to_zero() {
     {
         let mut control: u64;
         // SAFETY: FPCR may be read and written in user mode and is private to
-        // this thread. Only the defined FZ bit changes.
+        // this thread. Only the defined FZ bit changes. It is not restored, which
+        // Rust does not formally allow; the same reasoning applies as above.
         unsafe {
             std::arch::asm!("mrs {}, fpcr", out(reg) control, options(nomem, nostack, preserves_flags));
             control |= FLUSH;

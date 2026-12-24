@@ -70,7 +70,10 @@ pub(crate) fn keep_open(
         health.pause();
         let error = match outcome {
             Ok(End::Quit) => return,
-            Ok(End::Moved) => continue,
+            Ok(End::Moved) => {
+                health.interrupted(opening.opened.is_some());
+                continue;
+            }
             Err(error) => error,
         };
         if opening.tell(Err(error.clone())) {
@@ -83,6 +86,7 @@ pub(crate) fn keep_open(
             health.end(error);
             return;
         }
+        health.interrupted(opening.opened.is_some());
         if quit.wait(RETRY_PAUSE_MS) {
             return;
         }

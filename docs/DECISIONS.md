@@ -65,6 +65,15 @@ On Macs the accelerator is the Neural Engine or the GPU through Metal. Work on
 the macOS backend, the neural models, the room profile and the UI must follow
 the measured plan in [MACOS.md](MACOS.md).
 
+## Flush-to-zero
+
+Every backend turns on flush-to-zero in its audio threads, so fading silence
+costs no more than sound. Rust does
+[not formally support](https://doc.rust-lang.org/core/arch/x86_64/fn._mm_setcsr.html)
+a changed floating-point setting, even through inline assembly. We accept that,
+because these threads run only audio code and nothing there depends on numbers
+that small. Never turn it on in a thread that does other work.
+
 ## Virtual mic
 
 - **macOS:** our own small driver built on [libASPL](https://github.com/gavv/libASPL)
