@@ -1,0 +1,168 @@
+//! Plays a source on a device. The mic path uses it for the virtual cable, and
+//! the app bus uses it for the speakers.
+#![allow(unsafe_code)]
+
+use std::slice;
+
+use quietbus_core::platform::{DeviceId, PlatformError};
+use windows::core::{Error, Interface};
+use windows::Win32::Media::Audio::{
+    IAudioRenderClient, IAudioSessionControl, IAudioSessionControl2, AUDCLNT_BUFFERFLAGS_SILENT,
+};
+
+use crate::health::Meters;
+use crate::threads::{next_wake, Event, Wake};
+use crate::timing::{milliseconds, RenderFill};
+use crate::wasapi::{device_error, open_client, OpenClient};
+
+/// Makes the audio to play. Runs on the audio thread, so it must not allocate,
+/// lock, block, log, panic or call the system.
+pub(crate) trait RenderSource: Send {
+    /// Fills interleaved audio. The length is a whole number of frames.
+    fn fill(&mut self, interleaved: &mut [f32]);
+}
+
+/// What the source produces and where it goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Layout {
+    /// 1 or 2.
+    pub(crate) source_channels: usize,
+    /// Zero-based device channel that gets the left side.
+    pub(crate) first_channel: usize,
+}
+
+/// An open output that has not started.
+pub(crate) struct Render {
+    // Fields drop in order: the service before the client that made it.
+    service: IAudioRenderClient,
+    open: OpenClient,
+    layout: Layout,
+    scratch: Vec<f32>,
+    id: DeviceId,
+}
+
+// SAFETY: every COM object here is created on, used on and released from threads
+// that joined the same multithreaded apartment, where WASAPI objects may move
+// between threads. Only one thread uses them at a time, because they move.
+unsafe impl Send for Render {}
+
+impl Render {
+    /// Opens a device. Pass a rate to have Windows convert to the device's own
+    /// when they differ, or `None` to run at the device's. The calling thread
+    /// must have joined the multithreaded apartment.
+    pub(crate) fn open(
+        id: &DeviceId,
+        wanted_rate: Option<u32>,
+        layout: Layout,
+    ) -> Result<Self, PlatformError> {
+        let open = open_client(id, wanted_rate).map_err(refused_output)?;
+        // SAFETY: the client is initialised. Windows refuses an input device.
+        let service = unsafe { open.client.GetService() }
+            .map_err(|e| refused_output(device_error(id, &e)))?;
+        keep_volume_during_calls(&open);
+        Ok(Self {
+            service,
+            scratch: vec![0.0; open.buffer_frames as usize * layout.source_channels],
+            open,
+            layout,
+            id: id.clone(),
+        })
+    }
+
+    pub(crate) fn sample_rate(&self) -> u32 {
+        self.open.format.sample_rate
+    }
+
+    pub(crate) fn channels(&self) -> usize {
+        self.open.format.channels
+    }
+
+    pub(crate) fn period_frames(&self) -> u32 {
+        self.open.period_frames
+    }
+
+    /// Plays until `stop` is set or the device fails.
+    pub(crate) fn run(
+        mut self,
+        stop: &Event,
+        source: &mut dyn RenderSource,
+        meters: &Meters,
+    ) -> Result<(), PlatformError> {
+        self.play(stop, source, meters)
+            .map_err(|e| refused_output(device_error(&self.id, &e)))
+    }
+
+    fn play(
+        &mut self,
+        stop: &Event,
+        source: &mut dyn RenderSource,
+        meters: &Meters,
+    ) -> Result<(), Error> {
+        let mut fill = RenderFill::new(self.open.period_frames, self.open.buffer_frames);
+        let rate = self.open.format.sample_rate;
+        meters.set_queued_ms(milliseconds(fill.level(), rate));
+        // SAFETY: the client is initialised and its event is set. The silence
+        // fits the empty buffer, and the flag means its bytes are never read.
+        unsafe {
+            self.service.GetBuffer(fill.level())?;
+            let silent = AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
+            self.service.ReleaseBuffer(fill.level(), silent)?;
+            self.open.client.Start()?;
+        }
+        while next_wake(stop, &self.open.wake)? != Wake::Stop {
+            // SAFETY: the client is initialised. An unplugged device fails here.
+            let waiting = unsafe { self.open.client.GetCurrentPadding()? };
+            let (frames, ran_empty) = fill.on_wake(waiting);
+            if ran_empty {
+                meters.count_loss();
+                meters.set_queued_ms(milliseconds(fill.level(), rate));
+            }
+            if frames > 0 {
+                self.write(frames, source)?;
+            }
+        }
+        // SAFETY: the client was started above.
+        unsafe { self.open.client.Stop() }
+    }
+
+    fn write(&mut self, frames: u32, source: &mut dyn RenderSource) -> Result<(), Error> {
+        let count = frames as usize;
+        let channels = self.layout.source_channels;
+        let block = &mut self.scratch[..count * channels];
+        source.fill(block);
+        let format = self.open.format;
+        // SAFETY: `fill` keeps waiting + frames within the buffer. GetBuffer
+        // then returns room for `frames` whole frames, used only until the
+        // matching ReleaseBuffer.
+        unsafe {
+            let data = self.service.GetBuffer(frames)?;
+            let bytes = slice::from_raw_parts_mut(data, count * format.bytes_per_frame());
+            format.write_pair(block, channels, self.layout.first_channel, bytes);
+            self.service.ReleaseBuffer(frames, 0)
+        }
+    }
+}
+
+/// Permission is about microphones, so never blame it for an output.
+fn refused_output(error: PlatformError) -> PlatformError {
+    match error {
+        PlatformError::PermissionDenied => {
+            PlatformError::Os("Windows refused access to the output device".into())
+        }
+        other => other,
+    }
+}
+
+/// Windows turns other sounds down while a call is active. Without this the
+/// call's own microphone could be one of them. Failing here is not worth
+/// stopping for: the stream still works.
+fn keep_volume_during_calls(open: &OpenClient) {
+    // SAFETY: the client is initialised, and both interfaces are released when
+    // the block ends.
+    let _ = unsafe {
+        open.client
+            .GetService::<IAudioSessionControl>()
+            .and_then(|session| session.cast::<IAudioSessionControl2>())
+            .and_then(|session| session.SetDuckingPreference(true))
+    };
+}

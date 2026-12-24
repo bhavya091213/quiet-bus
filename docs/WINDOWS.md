@@ -10,11 +10,11 @@ breaks and record the measurements below.
 
 | Piece | File in `crates/quietbus-windows/src` | State |
 |---|---|---|
-| Devices and virtual cables | `devices.rs` | stub, being written |
-| Apps with audio | `apps.rs` | stub, being written |
-| Noticing changes | `watch.rs` | stub, being written |
-| Mic path and permission | `mic.rs` | stub, being written |
-| App audio | `bus.rs` | stub, being written |
+| Devices and virtual cables | `devices.rs` | compiles only |
+| Apps with audio | `apps.rs` | compiles only |
+| Noticing changes | `watch.rs` | compiles only |
+| Mic path and permission | `mic.rs` | compiles only |
+| App audio | `bus.rs`, `strip.rs`, `loopback.rs`, `mixer.rs` | compiles only |
 | Hardware probe | `examples/probe.rs` | being written |
 | Installer | `packaging/windows` | being written |
 
@@ -67,7 +67,17 @@ Do not start a step before the one above it works.
    process loopback. **Test Discord voice first:** Windows is reported to deliver
    near silence for some call audio
    ([issue 414](https://github.com/microsoft/Windows-classic-samples/issues/414)).
-   If that happens, use the whole-cable fallback, `AppSource::Cable`.
+   The strip reports `NoSignal` after a few seconds of exact zeros. Sound that is
+   only very quiet is not noticed, so listen as well. In both cases use the
+   whole-cable fallback, `AppSource::Cable`. A call where nobody speaks may look
+   the same, so check with someone talking.
+6. **App audio, changes.** Restart the captured app, change the default output,
+   unplug the output, and pause the app for a minute. The strip and the bus carry
+   on. If pausing raises the dropout count, process loopback stops sending packets
+   while an app is quiet, and `capture.rs` must fill the gap.
+7. **Launchers.** Capturing a launcher such as Steam also captures the games it
+   started, because loopback takes the whole process tree. Check that this is
+   acceptable, and that a game added as well is not heard twice.
 
 ## Measurements to fill in
 

@@ -14,17 +14,45 @@ mod bus;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cables;
 #[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod consent;
+#[cfg(any(windows, test))]
+mod denormals;
+#[cfg(windows)]
 mod devices;
+#[cfg(any(windows, test))]
+mod health;
+#[cfg(windows)]
+mod loopback;
 #[cfg(windows)]
 mod mic;
+#[cfg(any(windows, test))]
+mod mixer;
 #[cfg(windows)]
 mod mta;
 #[cfg(windows)]
 mod processes;
 #[cfg(windows)]
+mod render;
+#[cfg(any(windows, test))]
+mod routing;
+#[cfg(windows)]
 mod sessions;
 #[cfg(windows)]
+mod strip;
+#[cfg(any(windows, test))]
+mod strip_health;
+#[cfg(windows)]
+mod threads;
+#[cfg(any(windows, test))]
+mod timing;
+#[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
 mod watch;
+#[cfg(any(windows, test))]
+mod wire;
 
 #[cfg(windows)]
 pub use backend::WindowsPlatform;
