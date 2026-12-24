@@ -40,6 +40,10 @@ const READ_BLOCK: usize = 144;
 
 struct Sim {
     config: BridgeConfig,
+    write_block: usize,
+    read_block: usize,
+    /// Each callback runs late by a random part of this.
+    lateness_ms: f64,
     /// How fast the writer's clock runs compared with the reader's.
     ppm: f64,
     seconds: f64,
@@ -65,10 +69,25 @@ fn sim(input_rate: f32, channels: usize, ppm: f64, seconds: f64) -> Sim {
             target_ms: TARGET_MS,
             max_block: 256,
         },
+        write_block: WRITE_BLOCK,
+        read_block: READ_BLOCK,
+        lateness_ms: 0.0,
         ppm,
         seconds,
         writer_stall: 0.0..0.0,
         reader_stall: 0.0..0.0,
+    }
+}
+
+/// Repeatable random numbers from 0.0 to 1.0 (a 64-bit xorshift).
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
     }
 }
 
@@ -78,15 +97,19 @@ impl Sim {
         let (mut writer, mut reader) = clock_bridge(self.config).unwrap();
         let monitor = reader.monitor();
         let write_rate = f64::from(self.config.input_rate) * (1.0 + self.ppm * 1.0e-6);
-        let mut input = vec![0.0_f32; WRITE_BLOCK * channels];
-        let mut output = vec![0.0_f32; READ_BLOCK * channels];
+        let (write_block, read_block) = (self.write_block, self.read_block);
+        let mut input = vec![0.0_f32; write_block * channels];
+        let mut output = vec![0.0_f32; read_block * channels];
+        let mut random = Random(0x9E37_79B9_7F4A_7C15);
+        let mut late = || random.next() * self.lateness_ms * 0.001;
+        let (mut write_late, mut read_late) = (late(), late());
         let (mut written, mut read) = (0, 0);
         let (mut bend, mut peak, mut last) = (0.0_f64, 0.0_f64, [0.0_f64; 2]);
         let mut delay = (f32::MAX, 0.0_f32);
         let allocations = ALLOCATIONS.with(Cell::get);
         loop {
-            let write_at = (written + WRITE_BLOCK) as f64 / write_rate;
-            let read_at = read as f64 / 48_000.0;
+            let write_at = (written + write_block) as f64 / write_rate + write_late;
+            let read_at = read as f64 / 48_000.0 + read_late;
             if read_at >= self.seconds {
                 break;
             }
@@ -99,10 +122,12 @@ impl Sim {
                 if !self.writer_stall.contains(&write_at) {
                     writer.write(&input);
                 }
-                written += WRITE_BLOCK;
+                written += write_block;
+                write_late = late();
                 continue;
             }
-            read += READ_BLOCK;
+            read += read_block;
+            read_late = late();
             if self.reader_stall.contains(&read_at) {
                 continue;
             }
@@ -172,6 +197,32 @@ fn ten_minutes_with_a_slow_writer_in_stereo() {
 fn ten_minutes_from_44100_to_48000() {
     assert_ten_clean_minutes(44_100.0, 1, 200.0);
     assert_ten_clean_minutes(44_100.0, 1, -200.0);
+}
+
+/// Runs the smallest target the documentation allows: one block plus lateness.
+fn assert_smallest_target_is_clean(ppm: f64) {
+    const LATENESS_MS: f64 = 0.3;
+    for (write_block, read_block) in [(128, 128), (256, 256), (480, 480), (480, 128), (512, 128)] {
+        // Long enough for the drift to carry a read across a write.
+        let mut sim = sim(48_000.0, 1, ppm, 120.0);
+        sim.write_block = write_block;
+        sim.read_block = read_block;
+        sim.lateness_ms = LATENESS_MS;
+        sim.config.max_block = write_block.max(read_block);
+        sim.config.target_ms = (write_block as f64 / 48.0 + LATENESS_MS) as f32;
+        let heard = sim.run();
+        assert_eq!(heard.dropouts, 0, "{write_block}/{read_block} at {ppm} ppm");
+    }
+}
+
+#[test]
+fn one_block_plus_lateness_is_enough_with_a_fast_writer() {
+    assert_smallest_target_is_clean(200.0);
+}
+
+#[test]
+fn one_block_plus_lateness_is_enough_with_a_slow_writer() {
+    assert_smallest_target_is_clean(-200.0);
 }
 
 #[test]

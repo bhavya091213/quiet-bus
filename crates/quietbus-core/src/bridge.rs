@@ -36,7 +36,11 @@ pub struct BridgeConfig {
     /// Interleaved channels on both sides, 1 or 2.
     pub channels: usize,
     /// Average audio left waiting after each read, in milliseconds. It must
-    /// cover half of the writer's block plus how late callbacks can be.
+    /// cover one full block of the writer plus how late callbacks can be.
+    ///
+    /// Half a block is not enough. The reader starts right after a write, when
+    /// the queue is fullest. Later, drift can move a read from just after a
+    /// write to just before it, which takes away a whole block at once.
     pub target_ms: f32,
     /// Largest callback of either device, in frames.
     pub max_block: usize,
