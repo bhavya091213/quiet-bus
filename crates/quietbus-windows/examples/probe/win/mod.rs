@@ -9,12 +9,14 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
+use quietbus_core::platform::{Device, DeviceId, Direction};
+
 use com::{Com, Context, Endpoint, Res};
 use process::{Session, VolumeGuard};
 use stream::{cancelled, pause, Recorder, Source};
 
 use crate::args::{Options, Target};
-use crate::cables::{self, contains, End};
+use crate::cables;
 use crate::report::{ClickResult, CpuUse, DeviceRow, LoopbackResult, Report};
 use crate::signal::{self, spread, Spread, CLICK_GAP_MS};
 use crate::system;
@@ -44,7 +46,7 @@ pub fn run(options: &Options) -> Res<Report> {
     eprintln!("Reading devices and drivers.");
     let endpoints = com::endpoints()?;
     report.devices = endpoints.iter().map(device_row).collect();
-    let cables = find_cables(&endpoints, options.cable.as_deref());
+    let cables = find_cables(&endpoints, &report.devices, options.cable.as_deref());
     report.cables = cables
         .iter()
         .map(|(playback, recording)| (playback.name.clone(), recording.name.clone()))
@@ -119,22 +121,44 @@ fn device_row(endpoint: &Endpoint) -> DeviceRow {
     }
 }
 
-fn find_cables(endpoints: &[Endpoint], wanted: Option<&str>) -> Vec<(Endpoint, Endpoint)> {
-    let ends: Vec<End> = endpoints
+/// Every cable as Quietbus pairs them, the mic's first. `wanted` keeps those
+/// whose adapter name contains it.
+fn find_cables(
+    endpoints: &[Endpoint],
+    rows: &[DeviceRow],
+    wanted: Option<&str>,
+) -> Vec<(Endpoint, Endpoint)> {
+    let ends: Vec<cables::Endpoint> = endpoints
         .iter()
-        .map(|e| End {
-            name: e.name.clone(),
+        .zip(rows)
+        .filter(|(e, _)| wanted.is_none_or(|text| contains(&e.adapter, text)))
+        .map(|(e, row)| cables::Endpoint {
+            device: Device {
+                id: DeviceId(e.id.clone()),
+                name: e.name.clone(),
+                direction: if e.plays {
+                    Direction::Output
+                } else {
+                    Direction::Input
+                },
+                channels: row.details.as_ref().map_or(0, |details| details.channels),
+                is_virtual: true,
+                is_default: e.is_default,
+            },
             adapter: e.adapter.clone(),
-            plays: e.plays,
         })
         .collect();
-    cables::pairs(&ends, wanted)
-        .into_iter()
-        .map(|(playback, recording)| (endpoints[playback].clone(), endpoints[recording].clone()))
+    let find = |id: &DeviceId| endpoints.iter().find(|e| e.id == id.0).cloned();
+    cables::pair(&ends)
+        .iter()
+        .filter_map(|cable| Some((find(&cable.playback.id)?, find(&cable.recording.id)?)))
         .collect()
 }
 
-/// Returns what PowerShell found, and what stopped it if it did not finish.
+fn contains(text: &str, part: &str) -> bool {
+    text.to_lowercase().contains(&part.to_lowercase())
+}
+
 fn system_facts() -> Res<(system::Facts, Option<String>)> {
     let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
     let shell = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");

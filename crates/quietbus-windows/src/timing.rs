@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use quietbus_core::platform::PlatformError;
+use quietbus_core::platform::{PlatformError, MIC_SAMPLE_RATE};
+use quietbus_core::processor::BlockProcessor;
 
 /// How late an audio thread may wake before the bridge runs dry. A guess until
 /// it is measured on a PC under a game's load.
@@ -44,6 +45,11 @@ pub(crate) fn frames_from_hns(hns: i64, sample_rate: u32) -> u32 {
 
 pub(crate) fn milliseconds(frames: u32, sample_rate: u32) -> f32 {
     frames as f32 * 1_000.0 / sample_rate as f32
+}
+
+/// The delay a processor adds. Every processor here runs at [`MIC_SAMPLE_RATE`].
+pub(crate) fn processor_ms(processor: &dyn BlockProcessor) -> f32 {
+    processor.latency_frames() as f32 * 1_000.0 / MIC_SAMPLE_RATE
 }
 
 /// Audio to keep in the bridge: half of the writer's block, plus lateness.
@@ -214,6 +220,19 @@ mod tests {
         let total = fixed_delay_ms(period_ms, 0.0) + bridge_target_ms(period_ms) + queued;
         // The bridge's filter adds a little more, which it reports itself.
         assert!(total < 9.0, "{total} ms");
+    }
+
+    #[test]
+    fn processor_delay_is_in_milliseconds() {
+        struct Delays(usize);
+        impl BlockProcessor for Delays {
+            fn process(&mut self, _: &mut [f32]) {}
+            fn latency_frames(&self) -> usize {
+                self.0
+            }
+        }
+        assert_eq!(processor_ms(&Delays(480)), 10.0);
+        assert_eq!(processor_ms(&Delays(0)), 0.0);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! No OS calls here, so the rules are tested on every system.
 
-use quietbus_core::platform::{Device, Direction, VirtualCable};
+use quietbus_core::platform::{Device, DeviceId, Direction, PlatformError, VirtualCable};
 
 /// A device plus the facts that decide whether it belongs to a cable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +69,39 @@ pub(crate) fn app_cables(endpoints: &[Endpoint]) -> Vec<VirtualCable> {
     pair(endpoints).into_iter().skip(1).collect()
 }
 
+/// Finds the cable that brings app audio in, by either end. `cables` comes from
+/// [`pair`], so the first one is the mic's and is refused.
+pub(crate) fn app_source<'a>(
+    cables: &'a [VirtualCable],
+    source: &DeviceId,
+) -> Result<&'a VirtualCable, PlatformError> {
+    let missing = || PlatformError::DeviceNotFound(source.clone());
+    let (mic, apps) = cables.split_first().ok_or_else(missing)?;
+    mic.reject_as_source(source)?;
+    apps.iter()
+        .find(|cable| has_end(cable, source))
+        .ok_or_else(missing)
+}
+
+/// Refuses a mic route that would record its own output. The route may name
+/// another cable than the one reserved for the mic, so both are checked.
+pub(crate) fn reject_mic_feedback(
+    cables: &[VirtualCable],
+    input: &DeviceId,
+    virtual_mic: &DeviceId,
+) -> Result<(), PlatformError> {
+    let played_into = cables.iter().filter(|cable| has_end(cable, virtual_mic));
+    cables
+        .iter()
+        .take(1)
+        .chain(played_into)
+        .try_for_each(|cable| cable.reject_as_source(input))
+}
+
+fn has_end(cable: &VirtualCable, id: &DeviceId) -> bool {
+    cable.playback.id == *id || cable.recording.id == *id
+}
+
 /// Newer VB-CABLE versions add a second, 16-channel playback end. The ordinary
 /// stereo one is the right partner.
 fn end_order(device: &Device) -> (bool, u16, &str) {
@@ -110,7 +143,6 @@ fn normalized(adapter: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quietbus_core::platform::DeviceId;
 
     fn end(name: &str, adapter: &str, direction: Direction, channels: u16) -> Endpoint {
         Endpoint {
@@ -176,6 +208,53 @@ mod tests {
             .name
             .starts_with("CABLE-A"));
         assert_eq!(app_cables(&ends).len(), 1);
+    }
+
+    #[test]
+    fn app_audio_comes_in_by_either_end_but_never_through_the_mic_cable() {
+        let ends = [
+            cable("CABLE", "VB-Audio Virtual Cable"),
+            cable("CABLE-A", "VB-Audio Cable A"),
+        ]
+        .concat();
+        let cables = pair(&ends);
+        let [mic, app] = &cables[..] else {
+            panic!("expected two cables")
+        };
+        for end in [&app.playback.id, &app.recording.id] {
+            assert_eq!(app_source(&cables, end), Ok(app));
+        }
+        for end in [&mic.playback.id, &mic.recording.id] {
+            assert!(matches!(
+                app_source(&cables, end),
+                Err(PlatformError::Unsupported(_))
+            ));
+        }
+        let unknown = DeviceId("speakers".into());
+        let missing = Err(PlatformError::DeviceNotFound(unknown.clone()));
+        assert_eq!(app_source(&cables, &unknown), missing);
+        assert_eq!(app_source(&[], &unknown), missing);
+    }
+
+    #[test]
+    fn a_mic_route_cannot_record_the_cable_it_plays_into() {
+        let ends = [
+            cable("CABLE", "VB-Audio Virtual Cable"),
+            cable("CABLE-A", "VB-Audio Cable A"),
+        ]
+        .concat();
+        let cables = pair(&ends);
+        let [mic, app] = &cables[..] else {
+            panic!("expected two cables")
+        };
+        let check = |input, output| reject_mic_feedback(&cables, input, output).is_ok();
+        let usb = DeviceId("usb".into());
+        assert!(check(&usb, &mic.playback.id));
+        assert!(!check(&mic.recording.id, &mic.playback.id));
+        assert!(!check(&app.recording.id, &app.playback.id));
+        assert!(!check(&mic.recording.id, &app.playback.id));
+        assert!(check(&app.recording.id, &mic.playback.id));
+        assert!(reject_mic_feedback(&[], &usb, &mic.playback.id).is_ok());
     }
 
     #[test]

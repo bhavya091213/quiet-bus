@@ -7,23 +7,25 @@ use quietbus_core::platform::{DeviceId, PlatformError};
 use windows::core::{Error, Interface, HRESULT, HSTRING};
 use windows::Win32::Foundation::{ERROR_NOT_FOUND, E_ACCESSDENIED, E_INVALIDARG};
 use windows::Win32::Media::Audio::{
-    IAudioClient, IAudioClient3, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_ENGINE_PERIODICITY_LOCKED,
-    AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-    DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    IAudioClient, IAudioClient3, IMMDevice, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_DEVICE_IN_USE,
+    AUDCLNT_E_ENGINE_PERIODICITY_LOCKED, AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+use windows::Win32::System::Com::{CoTaskMemFree, CLSCTX_ALL};
 
+use crate::com::os_error;
+use crate::devices;
 use crate::threads::Event;
 use crate::timing::{frames_from_hns, EnginePeriods};
 use crate::wire::{Encoding, WireFormat};
 
 /// A device format in memory that Windows allocated.
-struct MixFormat(ptr::NonNull<WAVEFORMATEX>);
+pub(crate) struct MixFormat(ptr::NonNull<WAVEFORMATEX>);
 
 impl MixFormat {
-    fn of(client: &IAudioClient) -> Result<Self, Error> {
+    pub(crate) fn of(client: &IAudioClient) -> Result<Self, Error> {
         // SAFETY: on success the call returns a CoTaskMem allocation, which the
         // new value frees.
         let raw = unsafe { client.GetMixFormat()? };
@@ -32,9 +34,18 @@ impl MixFormat {
             .ok_or_else(|| Error::from_hresult(E_INVALIDARG))
     }
 
+    fn base(&self) -> WAVEFORMATEX {
+        // SAFETY: Windows returned a valid WAVEFORMATEX. It is packed, so it is
+        // copied out unaligned.
+        unsafe { self.0.as_ptr().read_unaligned() }
+    }
+
+    pub(crate) fn channels(&self) -> u16 {
+        self.base().nChannels
+    }
+
     fn describe(&self) -> Option<WireFormat> {
-        // SAFETY: Windows returned a valid WAVEFORMATEX, copied out here.
-        let base = unsafe { self.0.as_ptr().read_unaligned() };
+        let base = self.base();
         let extra = size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>();
         let sub_tag = (usize::from(base.cbSize) >= extra).then(|| {
             // SAFETY: cbSize says that the extensible fields follow the header.
@@ -239,11 +250,10 @@ fn initialize_default(
 }
 
 fn find_device(id: &DeviceId) -> Result<IMMDevice, PlatformError> {
+    let devices = devices::enumerator()?;
     // SAFETY: COM runs on this thread, and the id is a valid wide string for the
     // whole call. Windows checks its contents.
     unsafe {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-            .map_err(|e| os_error("listing devices", &e))?;
         let device = devices
             .GetDevice(&HSTRING::from(id.0.as_str()))
             .map_err(|e| match e.code() {
@@ -268,10 +278,6 @@ fn is_final(code: HRESULT) -> bool {
         AUDCLNT_E_SERVICE_NOT_RUNNING,
     ]
     .contains(&code)
-}
-
-pub(crate) fn os_error(doing: &str, error: &Error) -> PlatformError {
-    PlatformError::Os(format!("{doing}: {error}"))
 }
 
 /// Explains a failure of one device.

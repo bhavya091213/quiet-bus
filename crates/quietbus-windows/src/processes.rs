@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::app_identity::ProcessFacts;
-use crate::mta::os_error;
+use crate::com::os_error;
 
 /// The longest path Windows allows, in UTF-16 units.
 const MAX_PATH_UNITS: usize = 32_768;

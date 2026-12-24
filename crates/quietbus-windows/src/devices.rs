@@ -11,12 +11,13 @@ use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IAudioClient, IMMDevice, IMMDeviceEnumerator,
     MMDeviceEnumerator, PKEY_AudioEngine_DeviceFormat, DEVICE_STATE_ACTIVE,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
 use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 
 use crate::cables::{self, Endpoint};
-use crate::mta::{on_mta, os_error, take_string};
+use crate::com::{on_mta, os_error, take_string};
+use crate::wasapi::MixFormat;
 
 pub(crate) fn list() -> Result<Vec<Device>, PlatformError> {
     Ok(endpoints()?.into_iter().map(|end| end.device).collect())
@@ -28,6 +29,23 @@ pub(crate) fn virtual_mic() -> Result<Option<VirtualCable>, PlatformError> {
 
 pub(crate) fn app_cables() -> Result<Vec<VirtualCable>, PlatformError> {
     Ok(cables::app_cables(&endpoints()?))
+}
+
+/// Every cable, the mic's first.
+pub(crate) fn cables() -> Result<Vec<VirtualCable>, PlatformError> {
+    Ok(cables::pair(&endpoints()?))
+}
+
+/// The default output and the mic's cable, both from one look at the devices.
+pub(crate) fn default_output() -> Result<(DeviceId, Option<VirtualCable>), PlatformError> {
+    let endpoints = endpoints()?;
+    let default = endpoints
+        .iter()
+        .map(|end| &end.device)
+        .find(|device| device.is_default && device.direction == Direction::Output)
+        .map(|device| device.id.clone())
+        .ok_or_else(|| PlatformError::Os("Windows has no default output".into()))?;
+    Ok((default, cables::mic_cable(&endpoints)))
 }
 
 /// The entry point to every audio device. Call it in the multithreaded apartment.
@@ -144,17 +162,8 @@ fn channels(store: &IPropertyStore) -> Option<u16> {
 
 /// The slower way, for a device that does not store its format.
 fn mix_channels(device: &IMMDevice) -> Option<u16> {
-    // SAFETY: `GetMixFormat` returns a WAVEFORMATEX that stays valid until it is
-    // freed below, once, after its last use. The struct is packed, so the field
-    // is copied out, never borrowed.
-    unsafe {
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
-        let format = client.GetMixFormat().ok()?;
-        if format.is_null() {
-            return None;
-        }
-        let channels = (*format).nChannels;
-        CoTaskMemFree(Some(format.cast_const().cast()));
-        Some(channels).filter(|channels| *channels > 0)
-    }
+    // SAFETY: a plain call on a live COM object, without activation parameters.
+    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.ok()?;
+    let channels = MixFormat::of(&client).ok()?.channels();
+    Some(channels).filter(|channels| *channels > 0)
 }

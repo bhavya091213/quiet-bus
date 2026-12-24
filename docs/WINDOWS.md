@@ -13,10 +13,10 @@ breaks and record the measurements below.
 | Devices and virtual cables | `devices.rs` | compiles only |
 | Apps with audio | `apps.rs` | compiles only |
 | Noticing changes | `watch.rs` | compiles only |
-| Mic path and permission | `mic.rs` | compiles only |
+| Mic path and permission | `mic.rs`, `capture.rs`, `render.rs`, `consent.rs` | compiles only |
 | App audio | `bus.rs`, `strip.rs`, `loopback.rs`, `mixer.rs` | compiles only |
-| Hardware probe | `examples/probe.rs` | being written |
-| Installer | `packaging/windows` | being written |
+| Hardware probe | `examples/probe.rs` | compiles only |
+| Installer | `packaging/windows` | compiles only |
 
 Update this table whenever a state changes. The states are: stub, compiles only,
 runs on real hardware.
@@ -26,7 +26,9 @@ runs on real hardware.
 1. Install Git, [Rust](https://rustup.rs) and the Visual Studio Build Tools with
    the "Desktop development with C++" workload.
 2. Install [VB-CABLE](https://vb-audio.com/Cable/) and restart. It becomes the
-   virtual mic. Never turn on Windows test signing for this project.
+   virtual mic. Never turn on Windows test signing for this project. If Windows
+   made it the default output, change that back in the Sound settings. Quietbus
+   does not follow the default there, or the call would hear every app.
 3. For app audio you also need a second virtual cable. Leave it until the mic
    works.
 4. Get the code and check that it builds:
@@ -80,6 +82,14 @@ Do not start a step before the one above it works.
    acceptable, and that a game added as well is not heard twice.
 
 ## Measurements to fill in
+
+The probe fills in most of this table. Its Windows code has never run, so check
+its first results by ear and eye. Start with the read-only run:
+
+```powershell
+cargo run --release -p quietbus-windows --example probe
+cargo run --release -p quietbus-windows --example probe -- --help
+```
 
 Give the PC, Windows version and command with every number.
 

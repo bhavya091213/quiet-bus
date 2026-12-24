@@ -10,6 +10,11 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# Its pure logic has tests, which `cargo test` skips for examples by default.
+[[example]]
+name = "probe"
+test = true
+
 [dependencies]
 quietbus-core.workspace = true
 rtrb = "0.3"

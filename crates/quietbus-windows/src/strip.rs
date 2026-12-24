@@ -9,15 +9,15 @@ use quietbus_core::bridge::{clock_bridge, BridgeConfig};
 use quietbus_core::platform::{
     ActiveStream, AppId, DeviceId, PlatformError, StreamState, StreamStats, MIC_SAMPLE_RATE,
 };
-use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::capture::{Capture, Pick};
+use crate::com::Com;
 use crate::health::Health;
 use crate::mixer::{Desk, Ticket, MAX_FEEDS};
 use crate::processes::ProcessTable;
 use crate::routing::{roots, Root};
 use crate::strip_health::StripHealth;
-use crate::threads::{audio_thread, stopped_unexpectedly, thread_error, Com, Event, Outcome};
+use crate::threads::{audio_thread, stopped_unexpectedly, thread_error, Event, OnDrop, Outcome};
 use crate::timing::{bridge_block, bridge_target_ms, milliseconds, Retries};
 use crate::{apps, loopback, watch};
 
@@ -108,18 +108,10 @@ impl Drop for AppStrip {
     }
 }
 
-/// Reports an end even if the control thread panics. An earlier reason is kept.
-struct EndOnDrop<'a>(&'a StripHealth);
-
-impl Drop for EndOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.end(stopped_unexpectedly());
-    }
-}
-
 fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outcome>) {
-    let _end = EndOnDrop(&place.health);
-    let _com = match Com::join(COINIT_MULTITHREADED) {
+    // Reports an end even if this thread panics. An earlier reason is kept.
+    let _end = OnDrop(|| place.health.end(stopped_unexpectedly()));
+    let _com = match Com::multithreaded() {
         Ok(com) => com,
         Err(error) => {
             let _ = opened.send(Err(error));

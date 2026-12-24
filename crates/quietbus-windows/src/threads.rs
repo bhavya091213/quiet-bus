@@ -1,47 +1,23 @@
-//! What every thread here needs: COM, events and audio priority.
+//! What every thread here needs: events, audio priority and a clean end.
 #![allow(unsafe_code)]
-
-use std::marker::PhantomData;
 
 use std::thread::ScopedJoinHandle;
 
 use quietbus_core::platform::PlatformError;
 use windows::core::{w, Error};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, GetCurrentThread,
     SetEvent, SetThreadPriority, WaitForMultipleObjects, WaitForSingleObject,
     THREAD_PRIORITY_TIME_CRITICAL,
 };
 
+use crate::com::{os_error, Com};
 use crate::denormals::flush_to_zero;
-use crate::wasapi::os_error;
 
 /// Windows does not promise a wake when a device disappears, so audio threads
 /// look for themselves this often.
 pub(crate) const DEVICE_CHECK_MS: u32 = 200;
-
-/// Keeps COM running on this thread.
-pub(crate) struct Com(PhantomData<*const ()>);
-
-impl Com {
-    pub(crate) fn join(kind: COINIT) -> Result<Self, PlatformError> {
-        // SAFETY: called on a thread this crate started, and matched by the
-        // CoUninitialize in Drop, which runs on the same thread (not Send).
-        unsafe { CoInitializeEx(None, kind) }
-            .ok()
-            .map_err(|e| os_error("starting COM", &e))?;
-        Ok(Self(PhantomData))
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: `join` succeeded on this thread exactly once for this value.
-        unsafe { CoUninitialize() };
-    }
-}
 
 /// A Windows event. Closed when dropped.
 #[derive(Debug)]
@@ -119,6 +95,15 @@ impl Drop for SetOnDrop<'_> {
     }
 }
 
+/// Does something at the end of a scope, even after a panic.
+pub(crate) struct OnDrop<F: FnMut()>(pub(crate) F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// Gives this thread audio priority and flush-to-zero until dropped.
 pub(crate) struct AudioPriority {
     task: Option<HANDLE>,
@@ -181,7 +166,7 @@ pub(crate) type Outcome = Result<(), PlatformError>;
 /// Prepares a thread for audio, and stops the other one when this one is done.
 pub(crate) fn audio_thread(stop: &Event, work: impl FnOnce() -> Outcome) -> Outcome {
     let _stop = SetOnDrop(stop);
-    let _com = Com::join(COINIT_MULTITHREADED)?;
+    let _com = Com::multithreaded()?;
     let _priority = AudioPriority::raise();
     work()
 }

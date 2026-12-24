@@ -8,7 +8,9 @@
 
 #[path = "probe/args.rs"]
 mod args;
-#[path = "probe/cables.rs"]
+// The rules Quietbus itself uses, so both always mean the same cable.
+#[allow(dead_code)]
+#[path = "../src/cables.rs"]
 mod cables;
 #[path = "probe/recording.rs"]
 mod recording;

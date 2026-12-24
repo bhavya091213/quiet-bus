@@ -23,8 +23,9 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Com::BLOB;
 use windows::Win32::System::Variant::VT_BLOB;
 
+use crate::com::os_error;
 use crate::threads::Event;
-use crate::wasapi::{os_error, OpenClient};
+use crate::wasapi::OpenClient;
 use crate::wire::{Encoding, WireFormat};
 
 const SAMPLE_RATE: u32 = MIC_SAMPLE_RATE as u32;

@@ -26,7 +26,7 @@ use windows::Win32::Media::Audio::{
     PKEY_AudioEngine_DeviceFormat, DEVICE_STATE,
 };
 
-use crate::mta::{os_error, Mta, MtaBound};
+use crate::com::{os_error, Com, MtaBound};
 use crate::{devices, sessions};
 
 /// One unplugged device causes a burst of messages. Waiting this long turns it
@@ -79,7 +79,7 @@ fn bump() {
 }
 
 fn run() {
-    let Ok(_mta) = Mta::enter() else {
+    let Ok(_com) = Com::multithreaded() else {
         RUNNING.store(false, Ordering::Release);
         return;
     };

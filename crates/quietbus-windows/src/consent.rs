@@ -13,7 +13,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1D
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use crate::threads::Com;
+use crate::com::Com;
 
 /// ShellExecuteW returns a number above this when it worked.
 const SHELL_ERROR_LIMIT: usize = 32;

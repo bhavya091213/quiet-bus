@@ -7,7 +7,7 @@ use quietbus_core::platform::{AudioApp, PlatformError};
 use windows::Win32::Media::Audio::eRender;
 
 use crate::app_identity::{app_id, group, owner, readable_name};
-use crate::mta::on_mta;
+use crate::com::on_mta;
 use crate::processes::{file_description, ProcessTable};
 use crate::{devices, sessions, watch};
 

@@ -1,5 +1,6 @@
-//! Runs COM work without touching the calling thread's apartment.
+//! COM setup and helpers for the whole crate.
 //!
+//! Queries run without touching the calling thread's apartment.
 //! A UI thread usually lives in a single-threaded apartment, and Windows only
 //! sends session notifications to the multithreaded one. So COM work gets a
 //! short-lived thread of its own, and the caller just waits for the answer.
@@ -11,21 +12,28 @@ use std::thread;
 use quietbus_core::platform::PlatformError;
 use windows::core::PWSTR;
 use windows::Win32::System::Com::{
-    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT, COINIT_MULTITHREADED,
 };
 
-/// Keeps this thread in the multithreaded apartment until dropped.
-pub(crate) struct Mta {
+/// Keeps COM running on this thread until dropped. Declare it before any COM
+/// object, so that it is dropped last.
+pub(crate) struct Com {
     /// COM must be left on the thread that entered it.
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
-impl Mta {
+impl Com {
+    /// What everything here uses, except where Windows asks for another kind.
     /// Call it only on a thread this crate started.
-    pub(crate) fn enter() -> Result<Self, PlatformError> {
+    pub(crate) fn multithreaded() -> Result<Self, PlatformError> {
+        Self::join(COINIT_MULTITHREADED)
+    }
+
+    /// Call it only on a thread this crate started.
+    pub(crate) fn join(kind: COINIT) -> Result<Self, PlatformError> {
         // SAFETY: no pointers are passed. `Drop` balances a successful call on
         // the same thread, because the guard is not `Send`.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        unsafe { CoInitializeEx(None, kind) }
             .ok()
             .map_err(|error| os_error("starting COM", &error))?;
         Ok(Self {
@@ -34,9 +42,9 @@ impl Mta {
     }
 }
 
-impl Drop for Mta {
+impl Drop for Com {
     fn drop(&mut self) {
-        // SAFETY: balances the successful `CoInitializeEx` in `enter`.
+        // SAFETY: balances the successful `CoInitializeEx` in `join`.
         unsafe { CoUninitialize() };
     }
 }
@@ -50,7 +58,7 @@ pub(crate) fn on_mta<T: Send>(
         thread::Builder::new()
             .name("quietbus-com".into())
             .spawn_scoped(scope, || {
-                let _mta = Mta::enter()?;
+                let _com = Com::multithreaded()?;
                 work()
             })
             .map_err(|error| PlatformError::Os(format!("starting a thread: {error}")))?

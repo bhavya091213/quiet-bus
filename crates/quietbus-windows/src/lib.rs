@@ -16,7 +16,11 @@ mod cables;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod com;
+#[cfg(windows)]
 mod consent;
+#[cfg(windows)]
+mod control;
 #[cfg(any(windows, test))]
 mod denormals;
 #[cfg(windows)]
@@ -29,8 +33,6 @@ mod loopback;
 mod mic;
 #[cfg(any(windows, test))]
 mod mixer;
-#[cfg(windows)]
-mod mta;
 #[cfg(windows)]
 mod processes;
 #[cfg(windows)]

@@ -3,7 +3,7 @@
 
 use quietbus_core::platform::{AppId, PlatformError};
 
-use crate::app_identity::{app_id, owner, ProcessFacts};
+use crate::app_identity::{belongs_to, parent_of, ProcessFacts};
 
 const MAX_DEPTH: usize = 32;
 
@@ -26,7 +26,7 @@ pub(crate) fn roots(
     app: &AppId,
     own_pid: u32,
 ) -> Vec<Root> {
-    let belongs = |pid| owner(pid, &lookup).is_some_and(|top| app_id(&top.path) == *app);
+    let belongs = |pid| belongs_to(pid, app, &lookup);
     let own_line = ancestors(own_pid, &lookup);
     let mut found: Vec<Root> = pids
         .iter()
@@ -47,14 +47,12 @@ pub(crate) fn roots(
     found
 }
 
-/// Parents that are really older than their child; Windows reuses process ids.
+/// The processes above this one, nearest first.
 fn ancestors(pid: u32, lookup: &impl Fn(u32) -> Option<ProcessFacts>) -> Vec<u32> {
     let mut line = Vec::new();
     let mut current = lookup(pid);
     while let Some(child) = current.take().filter(|_| line.len() < MAX_DEPTH) {
-        let parent = lookup(child.parent).filter(
-            |parent| matches!((parent.started, child.started), (Some(p), Some(c)) if p <= c),
-        );
+        let parent = parent_of(&child, lookup);
         if parent.is_some() && child.parent != pid && !line.contains(&child.parent) {
             line.push(child.parent);
             current = parent;
@@ -65,27 +63,31 @@ fn ancestors(pid: u32, lookup: &impl Fn(u32) -> Option<ProcessFacts>) -> Vec<u32
 
 /// The device to play on when following the system's default.
 ///
-/// Playing into a cable that feeds the mix would be a loop, so when the default
-/// becomes one, the bus stays where it is.
+/// Playing into a cable that feeds the mix would be a loop, and playing into the
+/// mic's cable would send app audio to the call. So when the default becomes one
+/// of them, the bus stays where it is.
 pub(crate) fn follow_default(
     default: String,
     current: Option<&str>,
-    is_source: impl Fn(&str) -> bool,
+    is_cable_in_use: impl Fn(&str) -> bool,
 ) -> Result<String, PlatformError> {
-    if !is_source(&default) {
+    if !is_cable_in_use(&default) {
         return Ok(default);
     }
     current
-        .filter(|id| !is_source(id))
+        .filter(|id| !is_cable_in_use(id))
         .map(str::to_owned)
         .ok_or_else(|| {
-            PlatformError::Unsupported("the default output is a cable that apps play into".into())
+            PlatformError::Unsupported(
+                "the default output is a virtual cable that Quietbus uses".into(),
+            )
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_identity::app_id;
 
     const CHAT: &str = "C:\\Chat\\chat.exe";
 

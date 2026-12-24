@@ -6,7 +6,6 @@
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
 use quietbus_core::bridge::{clock_bridge, BridgeConfig, BridgeReader, BridgeWriter};
 use quietbus_core::platform::{
@@ -14,25 +13,25 @@ use quietbus_core::platform::{
     StreamStats, MIC_SAMPLE_RATE,
 };
 use quietbus_core::processor::BlockProcessor;
-use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
+use crate::cables::reject_mic_feedback;
 use crate::capture::{Capture, Pick};
 pub(crate) use crate::consent::{permission, request_permission};
+use crate::control::{keep_open, End};
 use crate::devices;
 use crate::health::Health;
 use crate::render::{Layout, Render, RenderSource};
 use crate::threads::{
-    audio_thread, finish, stopped_unexpectedly, thread_error, Com, Event, Outcome, SetOnDrop,
+    audio_thread, finish, stopped_unexpectedly, thread_error, Event, Outcome, SetOnDrop,
 };
-use crate::timing::{bridge_block, bridge_target_ms, fixed_delay_ms, Retries};
-
-const RETRY_PAUSE_MS: u32 = 100;
+use crate::timing::{bridge_block, bridge_target_ms, fixed_delay_ms, processor_ms};
 
 pub(crate) fn start(
     route: MicRoute,
     processor: ProcessorFactory,
 ) -> Result<Box<dyn ActiveStream>, PlatformError> {
-    reject_feedback(&route)?;
+    // The virtual mic must never hear itself.
+    reject_mic_feedback(&devices::cables()?, &route.input, &route.virtual_mic)?;
     let quit = Arc::new(Event::latch()?);
     let health = Arc::new(Health::default());
     let (opened, first_outcome) = sync_channel(1);
@@ -52,20 +51,6 @@ pub(crate) fn start(
     match first_outcome.recv() {
         Ok(outcome) => outcome.map(|()| Box::new(stream) as Box<dyn ActiveStream>),
         Err(_) => Err(stopped_unexpectedly()),
-    }
-}
-
-/// The virtual mic must never hear itself.
-fn reject_feedback(route: &MicRoute) -> Outcome {
-    if route.input == route.virtual_mic {
-        return Err(PlatformError::Unsupported(
-            "the virtual mic cannot also be a source".into(),
-        ));
-    }
-    match devices::virtual_mic()? {
-        Some(cable) => cable.reject_as_source(&route.input),
-        // Opening the missing device reports it by name.
-        None => Ok(()),
     }
 }
 
@@ -95,17 +80,6 @@ impl Drop for MicStream {
     }
 }
 
-/// Reports an end even if the control thread panics, for example in the
-/// processor factory. An earlier reason is kept.
-pub(crate) struct EndOnDrop<'a>(pub(crate) &'a Health);
-
-impl Drop for EndOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.end(stopped_unexpectedly());
-    }
-}
-
-/// Keeps the stream alive until `quit`, or until opening it again is hopeless.
 fn control(
     route: &MicRoute,
     mut factory: ProcessorFactory,
@@ -113,40 +87,11 @@ fn control(
     health: &Health,
     opened: SyncSender<Outcome>,
 ) {
-    let _end = EndOnDrop(health);
-    let mut opened = Some(opened);
-    let mut retries = Retries::default();
-    let com = Com::join(COINIT_MULTITHREADED);
-    loop {
-        let mut ran = Duration::ZERO;
-        let outcome = match &com {
-            Err(error) => Err(error.clone()),
-            Ok(_) => Session::open(route, &mut factory, health).and_then(|session| {
-                if let Some(opened) = opened.take() {
-                    // `start` is waiting, unless its thread is gone.
-                    let _ = opened.send(Ok(()));
-                }
-                let began = Instant::now();
-                let outcome = session.run(quit, health);
-                ran = began.elapsed();
-                outcome
-            }),
-        };
-        health.pause();
-        let Err(error) = outcome else { return };
-        if let Some(opened) = opened.take() {
-            // The first try failed, so the caller hears about it directly.
-            let _ = opened.send(Err(error));
-            return;
-        }
-        if !retries.again(&error, ran) {
-            health.end(error);
-            return;
-        }
-        if quit.wait(RETRY_PAUSE_MS) {
-            return;
-        }
-    }
+    keep_open(health, quit, opened, |opening| {
+        let session = Session::open(route, &mut factory, health)?;
+        opening.done();
+        session.run(quit, health).map(|()| End::Quit)
+    });
 }
 
 /// Both devices, open and joined, but not started.
@@ -184,10 +129,9 @@ impl Session {
             sample_rate: MIC_SAMPLE_RATE,
             channels: 1,
         })?;
-        let processor_ms = processor.latency_frames() as f32 * 1_000.0 / MIC_SAMPLE_RATE;
         health.begin(
             Some(reader.monitor()),
-            fixed_delay_ms(capture.period_ms(), processor_ms),
+            fixed_delay_ms(capture.period_ms(), processor_ms(&*processor)),
         );
         Ok(Self {
             capture,

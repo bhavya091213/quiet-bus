@@ -6,26 +6,24 @@
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
 use quietbus_core::platform::{
-    ActiveStream, AppBus, AppSource, DeviceId, Direction, OutputTarget, PlatformError,
-    ProcessorFactory, StreamFormat, StreamState, StreamStats, VirtualCable, MIC_SAMPLE_RATE,
+    ActiveStream, AppBus, AppSource, DeviceId, OutputTarget, PlatformError, ProcessorFactory,
+    StreamFormat, StreamState, StreamStats, VirtualCable, MIC_SAMPLE_RATE,
 };
-use quietbus_core::processor::BlockProcessor;
-use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
+use crate::cables::app_source;
+use crate::control::{keep_open, End};
 use crate::health::{Health, Meters};
-use crate::mic::EndOnDrop;
 use crate::mixer::{mixer, Desk, Mixer};
 use crate::render::{Layout, Render, RenderSource};
 use crate::routing::follow_default;
 use crate::strip::{AppStrip, Place, Source};
 use crate::strip_health::StripHealth;
 use crate::threads::{
-    audio_thread, finish, stopped_unexpectedly, thread_error, Com, Event, Outcome, SetOnDrop,
+    audio_thread, finish, stopped_unexpectedly, thread_error, Event, Outcome, SetOnDrop,
 };
-use crate::timing::{fixed_delay_ms, Retries};
+use crate::timing::{fixed_delay_ms, processor_ms};
 use crate::{devices, watch};
 
 const FORMAT: StreamFormat = StreamFormat {
@@ -34,7 +32,6 @@ const FORMAT: StreamFormat = StreamFormat {
 };
 /// How often the control thread checks for a new default output.
 const LOOK_MS: u32 = 250;
-const RETRY_PAUSE_MS: u32 = 100;
 
 pub(crate) fn open(
     output: OutputTarget,
@@ -72,10 +69,6 @@ pub(crate) fn open(
         .recv()
         .unwrap_or_else(|_| Err(stopped_unexpectedly()))
         .map(|()| Box::new(bus) as Box<dyn AppBus>)
-}
-
-fn processor_ms(processor: &dyn BlockProcessor) -> f32 {
-    processor.latency_frames() as f32 * 1_000.0 / MIC_SAMPLE_RATE
 }
 
 /// Where the mix goes and which cables it comes from, so they never meet.
@@ -127,23 +120,20 @@ impl Shared {
     /// Picks the output and remembers it in one step, so no strip can claim it
     /// in between.
     fn choose(&self, target: &OutputTarget) -> Result<DeviceId, PlatformError> {
-        let found = match target {
-            OutputTarget::Device { id, .. } => id.0.clone(),
-            OutputTarget::SystemDefault => default_output()?,
+        // Installing VB-CABLE can make it the default. Following it there would
+        // play every app into the call. A device the user picked is respected.
+        let (found, mic) = match target {
+            OutputTarget::Device { id, .. } => (id.clone(), None),
+            OutputTarget::SystemDefault => devices::default_output()?,
         };
+        let is_mic = |id: &str| mic.as_ref().is_some_and(|mic| mic.playback.id.0 == id);
         let mut routes = self.routes();
-        let id = follow_default(found, routes.output.as_deref(), |id| routes.is_source(id))?;
+        let id = follow_default(found.0, routes.output.as_deref(), |id| {
+            is_mic(id) || routes.is_source(id)
+        })?;
         routes.output = Some(id.clone());
         Ok(DeviceId(id))
     }
-}
-
-fn default_output() -> Result<String, PlatformError> {
-    devices::list()?
-        .into_iter()
-        .find(|device| device.is_default && device.direction == Direction::Output)
-        .map(|device| device.id.0)
-        .ok_or_else(|| PlatformError::Os("Windows has no default output".into()))
 }
 
 struct Bus {
@@ -214,13 +204,7 @@ fn resolve(source: AppSource) -> Result<(Source, VirtualCable), PlatformError> {
         AppSource::AppThroughCable { cable, .. } => cable.clone(),
         AppSource::Cable(cable) => cable.clone(),
     };
-    if let Some(mic) = devices::virtual_mic()? {
-        mic.reject_as_source(&id)?;
-    }
-    let cable = devices::app_cables()?
-        .into_iter()
-        .find(|cable| cable.playback.id == id || cable.recording.id == id)
-        .ok_or(PlatformError::DeviceNotFound(id))?;
+    let cable = app_source(&devices::cables()?, &id)?.clone();
     let source = match source {
         AppSource::AppThroughCable { app, .. } => Source::App(app, cable.playback.id.clone()),
         _ => Source::Cable(cable.recording.id.clone()),
@@ -238,48 +222,14 @@ fn control(
     opened: SyncSender<Outcome>,
 ) {
     let _closed = SetOnDrop(&shared.closed);
-    let _end = EndOnDrop(&shared.health);
-    let mut opened = Some(opened);
-    let mut retries = Retries::default();
-    let com = Com::join(COINIT_MULTITHREADED);
-    loop {
-        let mut ran = Duration::ZERO;
-        let outcome = match &com {
-            Err(error) => Err(error.clone()),
-            Ok(_) => open_output(target, shared).and_then(|(id, render)| {
-                shared.health.begin(None, fixed_delay_ms(0.0, master_ms));
-                if let Some(opened) = opened.take() {
-                    // `open` is waiting, unless its thread is gone.
-                    let _ = opened.send(Ok(()));
-                }
-                let began = Instant::now();
-                let outcome = play(render, &mut source, shared, quit, || {
-                    shared.choose(target).is_ok_and(|now| now != id)
-                });
-                ran = began.elapsed();
-                outcome
-            }),
-        };
-        shared.health.pause();
-        let error = match outcome {
-            Ok(End::Quit) => return,
-            // The default output changed, so open the new one at once.
-            Ok(End::Moved) => continue,
-            Err(error) => error,
-        };
-        if let Some(opened) = opened.take() {
-            // The first try failed, so the caller hears about it directly.
-            let _ = opened.send(Err(error));
-            return;
-        }
-        if !retries.again(&error, ran) {
-            shared.health.end(error);
-            return;
-        }
-        if quit.wait(RETRY_PAUSE_MS) {
-            return;
-        }
-    }
+    keep_open(&shared.health, quit, opened, |opening| {
+        let (id, render) = open_output(target, shared)?;
+        shared.health.begin(None, fixed_delay_ms(0.0, master_ms));
+        opening.done();
+        play(render, &mut source, shared, quit, || {
+            shared.choose(target).is_ok_and(|now| now != id)
+        })
+    });
 }
 
 fn open_output(
@@ -305,11 +255,6 @@ fn open_output(
         )));
     }
     Ok((id, render))
-}
-
-enum End {
-    Quit,
-    Moved,
 }
 
 /// Runs the audio thread until `quit`, a failure or `has_moved`.

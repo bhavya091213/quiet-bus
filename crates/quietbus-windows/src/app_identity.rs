@@ -34,10 +34,26 @@ const TEMPLATE_NAMES: [&str; 4] = [
 const MAX_PARENTS: usize = 8;
 const MAX_NAME_CHARS: usize = 80;
 
+/// The process that started this one. Windows reuses process ids, so a parent
+/// counts only if it is older than its child.
+pub(crate) fn parent_of(
+    child: &ProcessFacts,
+    lookup: impl Fn(u32) -> Option<ProcessFacts>,
+) -> Option<ProcessFacts> {
+    lookup(child.parent)
+        .filter(|parent| matches!((parent.started, child.started), (Some(p), Some(c)) if p <= c))
+}
+
+/// Whether a process belongs to an app that [`group`] listed under `app`.
+pub(crate) fn belongs_to(
+    pid: u32,
+    app: &AppId,
+    lookup: impl Fn(u32) -> Option<ProcessFacts>,
+) -> bool {
+    owner(pid, lookup).is_some_and(|top| app_id(&top.path) == *app)
+}
+
 /// The process that stands for the whole app: the first one above any helpers.
-///
-/// Windows reuses process ids, so a parent counts only if it is older than its
-/// child.
 pub(crate) fn owner(
     pid: u32,
     lookup: impl Fn(u32) -> Option<ProcessFacts>,
@@ -47,11 +63,10 @@ pub(crate) fn owner(
         if !is_helper(&current.path) {
             break;
         }
-        let Some(parent) = lookup(current.parent) else {
+        let Some(parent) = parent_of(&current, &lookup) else {
             break;
         };
-        let is_older = matches!((parent.started, current.started), (Some(p), Some(c)) if p <= c);
-        if !is_older || LAUNCHERS.contains(&stem(&parent.path).to_lowercase().as_str()) {
+        if LAUNCHERS.contains(&stem(&parent.path).to_lowercase().as_str()) {
             break;
         }
         current = parent;
