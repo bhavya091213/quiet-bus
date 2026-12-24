@@ -18,7 +18,7 @@ fn lists_every_effect_in_a_file() {
     let ScanResult::Found(classes) = scan(&common::bundle("fixture_plugin"), 60) else {
         panic!("the test plugin did not load");
     };
-    assert_eq!(classes.len(), 6);
+    assert_eq!(classes.len(), 10);
     assert_eq!((classes[0].name.as_str(), classes[0].id), ("Gain", [1; 16]));
 }
 

@@ -7,9 +7,9 @@ fn main() -> std::process::ExitCode {
         eprintln!("usage: quietbus-plugin-scan <file.vst3>");
         return std::process::ExitCode::FAILURE;
     };
-    quietbus_plugins::scan::run_worker(file.as_ref());
+    let answered = quietbus_plugins::scan::run_worker(file.as_ref());
     // Skips the plugin's own exit code, which has nothing left to do.
-    std::process::exit(0)
+    std::process::exit(i32::from(answered.is_err()))
 }
 
 /// Stops Windows from showing an error window for a crashing plugin.

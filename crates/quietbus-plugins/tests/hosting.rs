@@ -116,6 +116,68 @@ fn a_new_delay_is_announced_and_used_after_a_restart() {
     assert_eq!(rack.slots()[0].latency_frames, 256);
 }
 
+#[test]
+fn a_delay_announced_while_starting_needs_no_restart() {
+    let mut rack = PluginRack::new();
+    let id = rack.push(effect("Restless"));
+    for _ in 0..3 {
+        assert_eq!(rack.prepare(MONO).unwrap().latency_frames(), 64);
+        assert!(rack.poll().is_empty());
+    }
+    // Preparing answers a wish for a restart, but not one for a reload.
+    rack.plugin(id).unwrap().set_parameter(1, 1.0).unwrap();
+    rack.prepare(MONO).unwrap();
+    assert_eq!(rack.poll(), [RackEvent::ReloadNeeded(id)]);
+    assert!(rack.poll().is_empty());
+}
+
+#[test]
+fn settings_that_appear_on_connecting_work() {
+    let mut rack = PluginRack::new();
+    let id = rack.push(effect("Split"));
+    let mut chain = rack.prepare(STEREO).unwrap();
+    let plugin = rack.plugin(id).unwrap();
+    assert_eq!(plugin.parameters().len(), 2);
+    plugin.set_parameter(0, 0.5).unwrap();
+    let mut block = [0.8; 64];
+    chain.process(&mut block);
+    assert!(block.iter().all(|s| (s - 0.4).abs() < 1.0e-6));
+    // This one makes the plugin turn its own gain, as its window would.
+    rack.plugin(id).unwrap().set_parameter(1, 0.25).unwrap();
+    let mut block = [0.8; 64];
+    chain.process(&mut block);
+    assert!(block.iter().all(|s| (s - 0.2).abs() < 1.0e-6));
+}
+
+#[test]
+fn a_change_survives_a_failed_block() {
+    let mut rack = PluginRack::new();
+    let id = rack.push(effect("Hiccup"));
+    let mut chain = rack.prepare(MONO).unwrap();
+    rack.plugin(id).unwrap().set_parameter(0, 0.25).unwrap();
+    // The plugin refuses the first of these blocks.
+    let mut heard = [1.0; 9_600];
+    heard.chunks_mut(480).for_each(|b| chain.process(b));
+    assert!(heard[9_000..].iter().all(|s| *s == 0.25));
+}
+
+#[test]
+fn saving_during_a_block_keeps_the_change_in_it() {
+    let mut rack = PluginRack::new();
+    let id = rack.push(effect("Slow"));
+    let mut chain = rack.prepare(MONO).unwrap();
+    rack.plugin(id).unwrap().set_parameter(0, 0.25).unwrap();
+    let audio = std::thread::spawn(move || chain.process(&mut [1.0; 64]));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let saved = rack.plugin(id).unwrap().save_state().unwrap();
+    audio.join().unwrap();
+    rack.plugin(id).unwrap().set_parameter(0, 1.0).unwrap();
+    rack.plugin(id).unwrap().restore_state(&saved).unwrap();
+    let mut block = [1.0; 64];
+    rack.prepare(MONO).unwrap().process(&mut block);
+    assert_eq!(block, [0.25; 64]);
+}
+
 fn plays_dry_after(name: &str, blocks: usize, fault: Fault) {
     let mut rack = PluginRack::new();
     let id = rack.push(effect(name));
@@ -217,7 +279,7 @@ fn state_survives_even_if_no_audio_ran() {
 #[test]
 fn processing_never_allocates() {
     let mut rack = PluginRack::new();
-    let ids = ["Delay", "Not a number"].map(|name| rack.push(effect(name)));
+    let ids = ["Delay", "Not a number", "Hiccup"].map(|name| rack.push(effect(name)));
     let mut chain = rack.prepare(STEREO).unwrap();
     let mut block = sine(6_000);
     for round in 0..20 {
@@ -226,6 +288,7 @@ fn processing_never_allocates() {
             .unwrap()
             .set_parameter(1, value)
             .unwrap();
+        rack.plugin(ids[2]).unwrap().set_parameter(0, 0.5).unwrap();
         rack.set_bypass(ids[0], round % 2 == 0).unwrap();
         let before = ALLOCATIONS.with(Cell::get);
         chain.process(&mut block);

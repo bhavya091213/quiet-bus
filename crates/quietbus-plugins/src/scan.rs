@@ -1,7 +1,7 @@
 //! Finds plugins. Each file is opened in a child process with a time limit, so
 //! a broken plugin cannot hurt the app.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -99,21 +99,32 @@ pub fn scan_file(worker: &Path, file: &Path, limit: Duration) -> std::io::Result
 }
 
 /// The whole job of the worker program: prints what `file` contains.
-pub fn run_worker(file: &Path) {
-    println!();
-    match wrong_processor(file).map_or_else(|| vst3::classes(file).map_err(|e| e.to_string()), Err)
-    {
-        Err(why) => println!("{MARK}no\t{}", clean(&why)),
-        Ok(classes) => {
-            for class in classes {
-                let id = u128::from_be_bytes(class.id);
-                let (name, vendor) = (clean(&class.name), clean(&class.vendor));
-                let (version, effect) = (clean(&class.version), class.is_effect);
-                println!("{MARK}class\t{id:032x}\t{effect}\t{name}\t{vendor}\t{version}");
-            }
-            println!("{MARK}done");
-        }
-    }
+///
+/// # Errors
+/// Fails when the answer cannot be written.
+pub fn run_worker(file: &Path) -> std::io::Result<()> {
+    let result =
+        wrong_processor(file).map_or_else(|| vst3::classes(file).map_err(|e| e.to_string()), Err);
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(report(&result).as_bytes())?;
+    stdout.flush()
+}
+
+/// The answer as text. It starts with a new line, because the plugin may have
+/// left one unfinished, and is written in one go.
+fn report(result: &Result<Vec<PluginClass>, String>) -> String {
+    let classes = match result {
+        Err(why) => return format!("\n{MARK}no\t{}\n", clean(why)),
+        Ok(classes) => classes,
+    };
+    let line = |class: &PluginClass| {
+        let id = u128::from_be_bytes(class.id);
+        let (name, vendor) = (clean(&class.name), clean(&class.vendor));
+        let (version, effect) = (clean(&class.version), class.is_effect);
+        format!("{MARK}class\t{id:032x}\t{effect}\t{name}\t{vendor}\t{version}\n")
+    };
+    let lines: String = classes.iter().map(line).collect();
+    format!("\n{lines}{MARK}done\t{}\n", classes.len())
 }
 
 fn clean(text: &str) -> String {
@@ -125,7 +136,12 @@ fn parse(output: &str) -> ScanResult {
     for line in output.lines().filter_map(|l| l.strip_prefix(MARK)) {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields[..] {
-            ["done"] => return ScanResult::Found(found),
+            ["done", count] if count == found.len().to_string() => {
+                return ScanResult::Found(found);
+            }
+            ["done", _] => {
+                return ScanResult::Unusable("its list of plugins could not be read".into());
+            }
             ["no", why] => return ScanResult::Unusable(why.into()),
             ["class", id, effect, name, vendor, version] => {
                 let Ok(id) = u128::from_str_radix(id, 16) else {
@@ -194,5 +210,38 @@ pub(crate) fn windows_binary(path: &Path) -> PathBuf {
     match path.file_name() {
         Some(name) if path.is_dir() => path.join("Contents").join(folder).join(name),
         _ => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class(name: &str) -> PluginClass {
+        PluginClass {
+            id: [7; 16],
+            name: name.into(),
+            vendor: "Maker".into(),
+            version: "1.0".into(),
+            is_effect: true,
+        }
+    }
+
+    #[test]
+    fn an_answer_is_read_back_after_unfinished_plugin_output() {
+        let found = vec![class("One"), class("Two")];
+        let output = format!("Loading...{}bye", report(&Ok(found.clone())));
+        assert_eq!(parse(&output), ScanResult::Found(found));
+        let output = format!("Loading...{}", report(&Err("too old".into())));
+        assert_eq!(parse(&output), ScanResult::Unusable("too old".into()));
+    }
+
+    #[test]
+    fn a_missing_plugin_is_not_passed_over_in_silence() {
+        let output = report(&Ok(vec![class("One"), class("Two")]));
+        let damaged = output.replacen(MARK, "", 1);
+        assert!(matches!(parse(&damaged), ScanResult::Unusable(_)));
+        let cut = output.split(&format!("{MARK}done")).next();
+        assert_eq!(cut.map(parse), Some(ScanResult::Crashed));
     }
 }

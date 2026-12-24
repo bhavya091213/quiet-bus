@@ -30,13 +30,16 @@ by blocking inside its own processing. We cannot prevent either in this mode.
   detected here. More than 480,000 frames is refused.
 - Bypass keeps the delay and the CPU cost. Only removing the plugin saves them.
 - When a plugin changes its delay, `poll` returns `RestartNeeded`. The chain
-  keeps its old number until the app restarts the stream.
+  keeps its old number until the app restarts the stream. A delay announced
+  while the plugin starts is already included and causes no restart.
 - Delayed app audio lags behind the picture in games and video.
 
 ## Using it
 
 Everything except `PluginChain` belongs on the UI thread, which on macOS must be
 the main thread. The plugin's own window needs that thread's event loop.
+`Vst3Plugin` cannot be moved to another thread, but `load` does not check which
+thread it is called on.
 
 1. Run `scan::scan_file` on a background thread for each result of
    `scan::find_files(&scan::standard_folders())`. Offer entries with
@@ -57,7 +60,7 @@ dry processor and ask the UI thread to restart the stream in the new format.
 | Problem | Result |
 |---|---|
 | NaN or infinity | Switched off at once, `Faulted(BadSamples)` |
-| One failed block | That block plays dry |
+| One failed block | That block plays dry; its setting changes are sent again |
 | 10 failed blocks in a row | Switched off, `Faulted(KeepsFailing)` |
 | Stuck in processing while being removed | Left in memory after 2 seconds, never freed |
 

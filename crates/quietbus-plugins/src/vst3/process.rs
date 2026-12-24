@@ -118,9 +118,11 @@ impl Vst3Processor {
         };
         // SAFETY: called inside the gate, so the plugin is alive and active.
         // Every pointer in `data` is valid for `frames` during the call.
-        unsafe {
+        let done = unsafe {
             ComRef::from_raw(self.processor).is_some_and(|p| p.process(&mut data) == kResultOk)
-        }
+        };
+        self.changes.settle(&self.params, done);
+        done
     }
 }
 

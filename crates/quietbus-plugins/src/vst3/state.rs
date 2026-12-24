@@ -29,7 +29,8 @@ fn write(bytes: &[u8], call: impl FnOnce(*mut IBStream) -> tresult) -> Result<()
 }
 
 pub(super) fn save(plugin: &Vst3Plugin) -> Result<Vec<u8>, PluginError> {
-    // Without running audio the component has not heard of these yet.
+    // The component may not have heard of these yet. Read them first: a change
+    // that arrives in between is then saved twice rather than not at all.
     let pending = plugin.params.pending();
     // SAFETY: both halves are alive and the stream outlives each call.
     let component = read(|s| unsafe { plugin.component.getState(s) })?;
@@ -77,7 +78,7 @@ pub(super) fn restore(plugin: &mut Vst3Plugin, mut bytes: &[u8]) -> Result<(), P
         pending.push((id, f64::from_le_bytes(raw)));
     }
     // Older edits must not overwrite the restored settings.
-    plugin.params.drain(|_, _| true);
+    plugin.params.discard();
     // SAFETY: both halves are alive and the stream outlives each call.
     unsafe {
         write(component, |s| plugin.component.setState(s))?;

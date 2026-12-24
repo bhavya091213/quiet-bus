@@ -139,7 +139,6 @@ impl PluginRack {
                 let why = format!("{} channels", config.channels);
                 return Err((entry.id, PluginError::Unsupported(why)));
             }
-            entry.plugin.take_requests();
             let active = entry.plugin.activate(config).map_err(|e| (entry.id, e))?;
             entry.latency = active.latency_frames;
             // A fresh control: a fault in the old chain cannot reach this one.
@@ -194,5 +193,79 @@ impl PluginRack {
     fn index(&self, id: SlotId) -> Result<usize, PluginError> {
         let found = self.entries.iter().position(|e| e.id == id);
         found.ok_or(PluginError::NoSuchSlot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{Activated, ParameterInfo, PluginProcessor, ProcessError, Requests};
+
+    struct Silent;
+
+    impl PluginProcessor for Silent {
+        fn process(&mut self, _: &[f32], _: &mut [f32]) -> Result<(), ProcessError> {
+            Ok(())
+        }
+    }
+
+    /// Has one request waiting.
+    struct Asking(Requests);
+
+    #[allow(unsafe_code)] // Only to match the trait.
+    impl PluginInstance for Asking {
+        fn name(&self) -> &str {
+            "Asking"
+        }
+        fn activate(&mut self, _: AudioConfig) -> Result<Activated, PluginError> {
+            Ok(Activated {
+                processor: Box::new(Silent),
+                latency_frames: 0,
+            })
+        }
+        fn deactivate(&mut self) -> Result<(), PluginError> {
+            Ok(())
+        }
+        fn parameters(&self) -> Vec<ParameterInfo> {
+            Vec::new()
+        }
+        fn parameter(&self, _: u32) -> f64 {
+            0.0
+        }
+        fn set_parameter(&mut self, id: u32, _: f64) -> Result<(), PluginError> {
+            Err(PluginError::Parameter(id))
+        }
+        fn save_state(&self) -> Result<Vec<u8>, PluginError> {
+            Ok(Vec::new())
+        }
+        fn restore_state(&mut self, _: &[u8]) -> Result<(), PluginError> {
+            Ok(())
+        }
+        fn take_requests(&mut self) -> Requests {
+            std::mem::take(&mut self.0)
+        }
+        unsafe fn open_editor(
+            &mut self,
+            _: *mut std::ffi::c_void,
+        ) -> Result<(u32, u32), PluginError> {
+            Err(PluginError::Unsupported("no editor".into()))
+        }
+        fn close_editor(&mut self) {}
+    }
+
+    #[test]
+    fn preparing_keeps_the_wish_for_another_window_size() {
+        let mut rack = PluginRack::new();
+        let id = rack.push(Box::new(Asking(Requests {
+            editor_size: Some((640, 480)),
+            ..Requests::default()
+        })));
+        let format = StreamFormat {
+            sample_rate: 48_000.0,
+            channels: 2,
+        };
+        assert!(rack.prepare(format).is_ok());
+        assert_eq!(rack.poll(), [RackEvent::EditorResized(id, 640, 480)]);
+        assert!(rack.poll().is_empty());
     }
 }

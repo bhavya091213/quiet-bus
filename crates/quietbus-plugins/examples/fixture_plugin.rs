@@ -4,49 +4,110 @@
 #![allow(clippy::undocumented_unsafe_blocks, clippy::unwrap_used)]
 
 use std::ffi::{c_char, c_void};
+use std::io::Write;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst,
+};
 use std::sync::Mutex;
 
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComRef, ComWrapper};
 
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 10] = [
     "Gain",
     "Delay",
     "Shifting",
     "Not a number",
     "Stereo only",
     "Failing",
+    "Split",
+    "Restless",
+    "Hiccup",
+    "Slow",
 ];
 const DELAY: usize = 1;
 const SHIFTING: usize = 2;
 const NAN: usize = 3;
 const STEREO_ONLY: usize = 4;
 const FAILING: usize = 5;
+/// Its settings live in an object of their own, which is empty until connected.
+const SPLIT: usize = 6;
+/// Announces its delay again each time it starts. Setting 1 asks for a reload.
+const RESTLESS: usize = 7;
+/// Refuses the first block that carries a change, before reading it.
+const HICCUP: usize = 8;
+/// Takes its time before it reads its changes.
+const SLOW: usize = 9;
+
+/// What an [`Effect`] object shows of itself: everything, or one half.
+const WHOLE: u8 = 0;
+const SOUND_HALF: u8 = 1;
+const SETTINGS_HALF: u8 = 2;
+const SETTINGS_CLASS: c_char = 100;
 
 /// Setting 0 is the gain. Setting 1 triggers the special behaviour.
-struct Effect {
+struct Effect<const ROLE: u8> {
     kind: usize,
     settings: [AtomicU64; 2],
     channels: AtomicU32,
     latency: AtomicUsize,
     held: Mutex<(Vec<f32>, usize)>,
     handler: AtomicPtr<IComponentHandler>,
+    connected: AtomicBool,
+    hiccuped: AtomicBool,
 }
 
-impl Effect {
+impl<const ROLE: u8> Effect<ROLE> {
+    fn new(kind: usize) -> Self {
+        Self {
+            kind,
+            settings: [AtomicU64::new(1.0_f64.to_bits()), AtomicU64::new(0)],
+            channels: AtomicU32::new(2),
+            latency: AtomicUsize::new(0),
+            held: Mutex::default(),
+            handler: AtomicPtr::default(),
+            connected: AtomicBool::new(false),
+            hiccuped: AtomicBool::new(false),
+        }
+    }
+
+    unsafe fn handler(&self) -> Option<ComRef<'_, IComponentHandler>> {
+        ComRef::from_raw(self.handler.load(SeqCst))
+    }
+
     fn setting(&self, index: usize) -> f64 {
         f64::from_bits(self.settings[index].load(SeqCst))
     }
 }
 
-impl Class for Effect {
+impl Class for Effect<WHOLE> {
     type Interfaces = (IComponent, IAudioProcessor, IEditController);
 }
 
-impl IPluginBaseTrait for Effect {
+impl Class for Effect<SOUND_HALF> {
+    type Interfaces = (IComponent, IAudioProcessor, IConnectionPoint);
+}
+
+impl Class for Effect<SETTINGS_HALF> {
+    type Interfaces = (IEditController, IConnectionPoint);
+}
+
+impl<const ROLE: u8> IConnectionPointTrait for Effect<ROLE> {
+    unsafe fn connect(&self, _: *mut IConnectionPoint) -> tresult {
+        self.connected.store(true, SeqCst);
+        kResultOk
+    }
+    unsafe fn disconnect(&self, _: *mut IConnectionPoint) -> tresult {
+        kResultOk
+    }
+    unsafe fn notify(&self, _: *mut IMessage) -> tresult {
+        kResultOk
+    }
+}
+
+impl<const ROLE: u8> IPluginBaseTrait for Effect<ROLE> {
     unsafe fn initialize(&self, _: *mut FUnknown) -> tresult {
         kResultOk
     }
@@ -55,9 +116,10 @@ impl IPluginBaseTrait for Effect {
     }
 }
 
-impl IComponentTrait for Effect {
-    unsafe fn getControllerClassId(&self, _: *mut TUID) -> tresult {
-        kNotImplemented
+impl<const ROLE: u8> IComponentTrait for Effect<ROLE> {
+    unsafe fn getControllerClassId(&self, class: *mut TUID) -> tresult {
+        *class = [SETTINGS_CLASS; 16];
+        kResultOk
     }
     unsafe fn setIoMode(&self, _: IoMode) -> tresult {
         kResultOk
@@ -78,13 +140,16 @@ impl IComponentTrait for Effect {
     unsafe fn setActive(&self, on: TBool) -> tresult {
         if on != 0 {
             let latency = match self.kind {
-                DELAY => 64,
+                DELAY | RESTLESS => 64,
                 SHIFTING if self.setting(1) > 0.5 => 256,
                 SHIFTING => 64,
                 _ => 0,
             };
             self.latency.store(latency, SeqCst);
             *self.held.lock().unwrap() = (vec![0.0; latency * 2], 0);
+            if let Some(handler) = self.handler().filter(|_| self.kind == RESTLESS) {
+                handler.restartComponent(RestartFlags_::kLatencyChanged);
+            }
         }
         kResultOk
     }
@@ -102,7 +167,7 @@ impl IComponentTrait for Effect {
     }
 }
 
-impl IAudioProcessorTrait for Effect {
+impl<const ROLE: u8> IAudioProcessorTrait for Effect<ROLE> {
     unsafe fn setBusArrangements(
         &self,
         inputs: *mut SpeakerArrangement,
@@ -140,7 +205,14 @@ impl IAudioProcessorTrait for Effect {
     }
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let data = &*data;
+        if self.kind == SLOW {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         if let Some(changes) = ComRef::from_raw(data.inputParameterChanges) {
+            let changed = changes.getParameterCount() > 0;
+            if self.kind == HICCUP && changed && !self.hiccuped.swap(true, SeqCst) {
+                return kInternalError;
+            }
             for index in 0..changes.getParameterCount() {
                 let queue = ComRef::from_raw(changes.getParameterData(index)).unwrap();
                 let (mut at, mut value) = (0, 0.0);
@@ -178,7 +250,7 @@ impl IAudioProcessorTrait for Effect {
     }
 }
 
-impl IEditControllerTrait for Effect {
+impl<const ROLE: u8> IEditControllerTrait for Effect<ROLE> {
     unsafe fn setComponentState(&self, _: *mut IBStream) -> tresult {
         kResultOk
     }
@@ -189,7 +261,12 @@ impl IEditControllerTrait for Effect {
         kResultOk
     }
     unsafe fn getParameterCount(&self) -> i32 {
-        2
+        let hidden = ROLE == SETTINGS_HALF && !self.connected.load(SeqCst);
+        if hidden {
+            0
+        } else {
+            2
+        }
     }
     unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
         (*info).id = index as u32;
@@ -213,11 +290,20 @@ impl IEditControllerTrait for Effect {
     }
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         // The gain only takes effect through `process`, to prove that path.
-        if id == 1 && self.kind == SHIFTING {
-            self.settings[1].store(value.to_bits(), SeqCst);
-            if let Some(handler) = ComRef::from_raw(self.handler.load(SeqCst)) {
+        let Some(handler) = self.handler().filter(|_| id == 1) else {
+            return kResultOk;
+        };
+        match self.kind {
+            SHIFTING => {
+                self.settings[1].store(value.to_bits(), SeqCst);
                 handler.restartComponent(RestartFlags_::kLatencyChanged);
             }
+            RESTLESS => {
+                handler.restartComponent(RestartFlags_::kReloadComponent);
+            }
+            // As if the user turned the gain in the plugin's own window.
+            SPLIT => return handler.performEdit(0, value),
+            _ => {}
         }
         kResultOk
     }
@@ -261,15 +347,21 @@ impl IPluginFactoryTrait for Factory {
         _: FIDString,
         object: *mut *mut c_void,
     ) -> tresult {
-        let effect = ComWrapper::new(Effect {
-            kind: *class as usize - 1,
-            settings: [AtomicU64::new(1.0_f64.to_bits()), AtomicU64::new(0)],
-            channels: AtomicU32::new(2),
-            latency: AtomicUsize::new(0),
-            held: Mutex::default(),
-            handler: AtomicPtr::default(),
-        });
-        *object = effect.to_com_ptr::<IComponent>().unwrap().into_raw().cast();
+        *object = match *class {
+            SETTINGS_CLASS => {
+                let half = ComWrapper::new(Effect::<SETTINGS_HALF>::new(SPLIT));
+                let half = half.to_com_ptr::<IEditController>();
+                half.unwrap().into_raw().cast()
+            }
+            class if class as usize - 1 == SPLIT => {
+                let half = ComWrapper::new(Effect::<SOUND_HALF>::new(SPLIT));
+                half.to_com_ptr::<IComponent>().unwrap().into_raw().cast()
+            }
+            class => {
+                let whole = ComWrapper::new(Effect::<WHOLE>::new(class as usize - 1));
+                whole.to_com_ptr::<IComponent>().unwrap().into_raw().cast()
+            }
+        };
         kResultOk
     }
 }
@@ -278,6 +370,8 @@ impl IPluginFactoryTrait for Factory {
 pub extern "system" fn bundleEntry(_: *mut c_void) -> bool {
     // Plugins do print; the scanner must cope.
     println!("hello from the test plugin");
+    print!("Loading presets...");
+    std::io::stdout().flush().unwrap();
     true
 }
 

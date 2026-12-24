@@ -210,6 +210,7 @@ impl IBStreamTrait for Stream {
 struct Change {
     id: Cell<ParamID>,
     value: Cell<ParamValue>,
+    edit: Cell<u64>,
 }
 
 impl Class for Change {
@@ -259,15 +260,28 @@ impl Changes {
 
     pub(super) fn collect(&self, params: &ParamTable) {
         self.used.set(0);
-        params.drain(|id, value| {
+        params.collect(|id, value, edit| {
             let Some(change) = self.all.get(self.used.get()) else {
                 return false;
             };
             change.id.set(id);
             change.value.set(value);
+            change.edit.set(edit);
             self.used.set(self.used.get() + 1);
             true
         });
+    }
+
+    /// Call after the block, with whether the plugin processed it. If not, it
+    /// gets the same changes again.
+    pub(super) fn settle(&self, params: &ParamTable, taken: bool) {
+        let used = &self.all[..self.used.get()];
+        if taken {
+            used.iter()
+                .for_each(|c| params.confirm(c.id.get(), c.edit.get()));
+        } else if !used.is_empty() {
+            params.retry();
+        }
     }
 }
 

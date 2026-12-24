@@ -7,6 +7,7 @@ mod process;
 mod state;
 
 use std::ffi::c_void;
+use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicI32, Ordering::*};
@@ -30,6 +31,8 @@ use process::Vst3Processor;
 const AUDIO: MediaType = MediaTypes_::kAudio as MediaType;
 const INPUT: BusDirection = BusDirections_::kInput as BusDirection;
 const OUTPUT: BusDirection = BusDirections_::kOutput as BusDirection;
+/// Preparing the plugin again answers these.
+const RESTART: i32 = RestartFlags_::kLatencyChanged | RestartFlags_::kIoChanged;
 const MAX_BUSES: i32 = 16;
 const MAX_BUS_CHANNELS: i32 = 64;
 
@@ -59,6 +62,18 @@ fn check(result: tresult, call: &'static str) -> Result<(), PluginError> {
 }
 
 /// A loaded VST3 plugin. Create, use and drop it on the UI thread.
+///
+/// It cannot be sent to or shared with another thread:
+///
+/// ```compile_fail
+/// fn send<T: Send>() {}
+/// send::<quietbus_plugins::vst3::Vst3Plugin>();
+/// ```
+///
+/// ```compile_fail
+/// fn share<T: Sync>() {}
+/// share::<quietbus_plugins::vst3::Vst3Plugin>();
+/// ```
 pub struct Vst3Plugin {
     id: [u8; 16],
     name: String,
@@ -74,11 +89,13 @@ pub struct Vst3Plugin {
     editor: Option<ComPtr<IPlugView>>,
     frame: ComWrapper<Frame>,
     host: ComWrapper<Host>,
+    /// The bindings allow COM pointers on any thread, but VST3 does not.
+    ui_thread_only: PhantomData<*const ()>,
 }
 
 impl Vst3Plugin {
     /// Loads one plugin from a file. This runs the plugin's code in this
-    /// process, so scan the file first.
+    /// process, so scan the file first. Call it on the UI thread.
     ///
     /// # Errors
     /// Fails when the file or the plugin inside it cannot be used.
@@ -102,8 +119,7 @@ impl Vst3Plugin {
                 Some(same) => (Some(same), false),
                 None => (separate_controller(&factory, &component, context), true),
             };
-            let ids = controller.as_ref().map_or_else(Vec::new, parameter_ids);
-            let params = Arc::new(ParamTable::new(ids));
+            let params = Arc::new(ParamTable::default());
             let handler = ComWrapper::new(Handler {
                 params: Arc::clone(&params),
                 restart: AtomicI32::new(0),
@@ -121,8 +137,11 @@ impl Vst3Plugin {
                 editor: None,
                 frame: ComWrapper::new(Frame::default()),
                 host,
+                ui_thread_only: PhantomData,
             };
             plugin.connect();
+            // Only now: some controllers are empty until they are connected.
+            plugin.learn_parameters();
             Ok(plugin)
         }
     }
@@ -150,6 +169,14 @@ impl Vst3Plugin {
                     controller.setComponentState(stream.as_ptr());
                 }
             }
+        }
+    }
+
+    /// Accepts edits of settings the plugin has added since the last call.
+    fn learn_parameters(&self) {
+        if let Some(controller) = &self.controller {
+            let all = parameter_info(controller);
+            self.params.learn(all.iter().map(|p| p.id));
         }
     }
 
@@ -241,13 +268,22 @@ impl Vst3Plugin {
                 }
             }
             check(self.component.setActive(1), "setActive")?;
+            // Many plugins do not implement this call, so its result says little.
+            self.processor.setProcessing(1);
+            // Some plugins announce their delay or layout each time they start.
+            // Clear that before reading both, so a later change is not missed.
+            let asked = self.handler.restart.fetch_and(!RESTART, AcqRel);
             let latency = self.processor.getLatencySamples() as usize;
             if latency > MAX_LATENCY_FRAMES {
+                self.processor.setProcessing(0);
                 self.component.setActive(0);
                 return Err(PluginError::Latency(latency));
             }
-            // Many plugins do not implement this call, so its result says little.
-            self.processor.setProcessing(1);
+            let same_layout = self.buses(INPUT) == ins && self.buses(OUTPUT) == outs;
+            if asked & RestartFlags_::kIoChanged != 0 && !same_layout {
+                let again = RestartFlags_::kIoChanged;
+                self.handler.restart.fetch_or(again, AcqRel);
+            }
             let gate = Arc::new(Gate::default());
             self.gate = Some(Arc::clone(&gate));
             let params = Arc::clone(&self.params);
@@ -308,18 +344,19 @@ fn parameter_info(
     }
 }
 
-fn parameter_ids(controller: &ComPtr<IEditController>) -> Vec<u32> {
-    parameter_info(controller).iter().map(|p| p.id).collect()
-}
-
 impl PluginInstance for Vst3Plugin {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn activate(&mut self, config: AudioConfig) -> Result<Activated, PluginError> {
-        self.deactivate()?;
-        self.start(config)
+        self.learn_parameters();
+        let started = self.deactivate().and_then(|()| self.start(config));
+        if started.is_err() {
+            // The caller learns of it here; asking for more restarts would loop.
+            self.handler.restart.fetch_and(!RESTART, AcqRel);
+        }
+        started
     }
 
     fn deactivate(&mut self) -> Result<(), PluginError> {
@@ -345,6 +382,7 @@ impl PluginInstance for Vst3Plugin {
             unit: wide_text(&p.units),
             default: p.defaultNormalizedValue,
         };
+        self.learn_parameters();
         let all = self.controller.as_ref().map(parameter_info);
         all.unwrap_or_default().iter().map(show).collect()
     }
@@ -377,10 +415,12 @@ impl PluginInstance for Vst3Plugin {
 
     fn take_requests(&mut self) -> Requests {
         let flags = self.handler.restart.swap(0, AcqRel);
-        let restart = RestartFlags_::kLatencyChanged | RestartFlags_::kIoChanged;
+        if flags & RestartFlags_::kParamTitlesChanged != 0 {
+            self.learn_parameters();
+        }
         let size = self.frame.wanted.swap(0, AcqRel);
         Requests {
-            restart: flags & restart != 0,
+            restart: flags & RESTART != 0,
             reload: flags & RestartFlags_::kReloadComponent != 0,
             editor_size: (size != 0).then_some(((size >> 32) as u32, size as u32)),
         }

@@ -76,7 +76,8 @@ pub trait PluginInstance {
     /// Name to show.
     fn name(&self) -> &str;
 
-    /// Prepares the plugin, replacing any earlier processor.
+    /// Prepares the plugin, replacing any earlier processor. This also answers
+    /// a waiting [`Requests::restart`], but no other request.
     ///
     /// # Errors
     /// Fails when the plugin refuses the format or reports an absurd delay.
