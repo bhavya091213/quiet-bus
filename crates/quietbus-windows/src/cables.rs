@@ -1,0 +1,252 @@
+//! Recognises VB-Audio cables and decides which one is the virtual mic.
+//!
+//! No OS calls here, so the rules are tested on every system.
+
+use quietbus_core::platform::{Device, Direction, VirtualCable};
+
+/// A device plus the facts that decide whether it belongs to a cable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Endpoint {
+    pub(crate) device: Device,
+    /// Name of the adapter behind the endpoint. Unlike the endpoint's own name,
+    /// the Sound settings page does not let the user edit it.
+    pub(crate) adapter: String,
+}
+
+/// The adapter part of an endpoint name such as "CABLE Input (VB-Audio Virtual
+/// Cable)", for devices that do not report it separately.
+pub(crate) fn adapter_from_name(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|rest| rest.split_once('('))
+        .map_or("", |(_, adapter)| adapter)
+}
+
+/// Whether a device exists only in software. `enumerator` is the bus that
+/// reported it: "ROOT" means a driver with no hardware behind it.
+pub(crate) fn is_virtual(enumerator: &str, adapter: &str) -> bool {
+    enumerator.eq_ignore_ascii_case("ROOT") || normalized(adapter).starts_with("vb-audio")
+}
+
+/// Pairs both ends of every VB-Audio cable, best mic candidate first.
+///
+/// The order never depends on what else is installed, so adding a cable for apps
+/// does not move the mic away from the plain VB-CABLE.
+pub(crate) fn pair(endpoints: &[Endpoint]) -> Vec<VirtualCable> {
+    let mut adapters: Vec<(u8, &str)> = endpoints
+        .iter()
+        .filter_map(|end| Some((cable_rank(&end.adapter)?, end.adapter.as_str())))
+        .collect();
+    adapters.sort_unstable();
+    adapters.dedup();
+
+    adapters
+        .into_iter()
+        .filter_map(|(_, adapter)| {
+            let ends = |direction| {
+                endpoints
+                    .iter()
+                    .filter(move |end| end.adapter == adapter)
+                    .map(|end| &end.device)
+                    .filter(move |device| device.direction == direction)
+            };
+            Some(VirtualCable {
+                playback: ends(Direction::Output)
+                    .min_by_key(|d| end_order(d))?
+                    .clone(),
+                recording: ends(Direction::Input).min_by_key(|d| end_order(d))?.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The cable reserved for the mic. A single cable always goes to the mic.
+pub(crate) fn mic_cable(endpoints: &[Endpoint]) -> Option<VirtualCable> {
+    pair(endpoints).into_iter().next()
+}
+
+/// Every other cable.
+pub(crate) fn app_cables(endpoints: &[Endpoint]) -> Vec<VirtualCable> {
+    pair(endpoints).into_iter().skip(1).collect()
+}
+
+/// Newer VB-CABLE versions add a second, 16-channel playback end. The ordinary
+/// stereo one is the right partner.
+fn end_order(device: &Device) -> (bool, u16, &str) {
+    let is_16_channel = device.name.to_lowercase().contains("16ch");
+    (is_16_channel, device.channels, &device.id.0)
+}
+
+/// Lower is a better mic. `None` when the adapter is not a cable, such as
+/// VoiceMeeter, whose ends are not joined to each other.
+fn cable_rank(adapter: &str) -> Option<u8> {
+    let name = normalized(adapter);
+    if !name.starts_with("vb-audio") || !name.contains("cable") {
+        return None;
+    }
+    Some(match name.as_str() {
+        "vb-audio virtual cable" => 0,
+        "vb-audio cable a" => 1,
+        "vb-audio cable b" => 2,
+        "vb-audio cable c" => 3,
+        "vb-audio cable d" => 4,
+        _ => 5,
+    })
+}
+
+/// Lower case, without the "2- " Windows puts before a reinstalled adapter.
+fn normalized(adapter: &str) -> String {
+    let adapter = adapter.trim();
+    let bare = match adapter.split_once("- ") {
+        Some((number, rest))
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            rest
+        }
+        _ => adapter,
+    };
+    bare.to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quietbus_core::platform::DeviceId;
+
+    fn end(name: &str, adapter: &str, direction: Direction, channels: u16) -> Endpoint {
+        Endpoint {
+            device: Device {
+                id: DeviceId(format!("{direction:?}/{name}/{adapter}")),
+                name: format!("{name} ({adapter})"),
+                direction,
+                channels,
+                is_virtual: true,
+                is_default: false,
+            },
+            adapter: adapter.into(),
+        }
+    }
+
+    fn cable(name: &str, adapter: &str) -> [Endpoint; 2] {
+        [
+            end(&format!("{name} Output"), adapter, Direction::Input, 2),
+            end(&format!("{name} Input"), adapter, Direction::Output, 2),
+        ]
+    }
+
+    #[test]
+    fn one_cable_goes_to_the_mic() {
+        let ends = cable("CABLE", "VB-Audio Virtual Cable");
+        let mic = mic_cable(&ends).unwrap();
+        assert_eq!(mic.playback, ends[1].device);
+        assert_eq!(mic.recording, ends[0].device);
+        assert!(app_cables(&ends).is_empty());
+    }
+
+    #[test]
+    fn extra_cables_are_left_for_apps_in_any_listing_order() {
+        let mut ends = [
+            cable("CABLE-B", "VB-Audio Cable B"),
+            cable("CABLE-A", "VB-Audio Cable A"),
+            cable("CABLE", "VB-Audio Virtual Cable"),
+        ]
+        .concat();
+        for _ in 0..2 {
+            let mic = mic_cable(&ends).unwrap();
+            assert!(mic.recording.name.starts_with("CABLE Output"));
+            let apps: Vec<_> = app_cables(&ends)
+                .into_iter()
+                .map(|c| c.playback.name)
+                .collect();
+            assert!(apps[0].starts_with("CABLE-A") && apps[1].starts_with("CABLE-B"));
+            assert_eq!(apps.len(), 2);
+            ends.reverse();
+        }
+    }
+
+    #[test]
+    fn two_cables_without_the_plain_one_still_leave_one_free() {
+        let ends = [
+            cable("CABLE-B", "VB-Audio Cable B"),
+            cable("CABLE-A", "VB-Audio Cable A"),
+        ]
+        .concat();
+        assert!(mic_cable(&ends)
+            .unwrap()
+            .playback
+            .name
+            .starts_with("CABLE-A"));
+        assert_eq!(app_cables(&ends).len(), 1);
+    }
+
+    #[test]
+    fn renamed_ends_still_pair() {
+        let ends = [
+            end("My mic", "2- VB-Audio Virtual Cable", Direction::Input, 2),
+            end(
+                "Whatever",
+                "2- VB-Audio Virtual Cable",
+                Direction::Output,
+                2,
+            ),
+        ];
+        assert!(mic_cable(&ends).is_some());
+    }
+
+    #[test]
+    fn the_stereo_end_beats_the_16_channel_one() {
+        let adapter = "VB-Audio Virtual Cable";
+        let mut ends = cable("CABLE", adapter).to_vec();
+        ends.insert(0, end("CABLE In 16ch", adapter, Direction::Output, 2));
+        ends.insert(0, end("Renamed", adapter, Direction::Output, 16));
+        let mic = mic_cable(&ends).unwrap();
+        assert!(mic.playback.name.starts_with("CABLE Input"));
+    }
+
+    #[test]
+    fn half_a_cable_and_other_devices_are_not_cables() {
+        let ends = [
+            end(
+                "CABLE Input",
+                "VB-Audio Virtual Cable",
+                Direction::Output,
+                2,
+            ),
+            end(
+                "VoiceMeeter Input",
+                "VB-Audio VoiceMeeter VAIO",
+                Direction::Output,
+                8,
+            ),
+            end(
+                "VoiceMeeter Output",
+                "VB-Audio VoiceMeeter VAIO",
+                Direction::Input,
+                8,
+            ),
+            end("Speakers", "Realtek Audio", Direction::Output, 2),
+        ];
+        assert!(pair(&ends).is_empty());
+    }
+
+    #[test]
+    fn software_devices_are_virtual() {
+        assert!(is_virtual("ROOT", "Steam Streaming Speakers"));
+        assert!(is_virtual("", "VB-Audio VoiceMeeter VAIO"));
+        assert!(is_virtual("", "3- VB-Audio Virtual Cable"));
+        assert!(!is_virtual("USB", "Scarlett Solo USB"));
+        assert!(!is_virtual("HDAUDIO", "Realtek Audio"));
+        assert!(!is_virtual("", ""));
+    }
+
+    #[test]
+    fn adapter_comes_from_the_name_when_missing() {
+        let name = "CABLE Input (VB-Audio Virtual Cable)";
+        assert_eq!(adapter_from_name(name), "VB-Audio Virtual Cable");
+        assert_eq!(
+            adapter_from_name("Headphones (Realtek(R) Audio)"),
+            "Realtek(R) Audio"
+        );
+        assert_eq!(adapter_from_name("Speakers"), "");
+        assert_eq!(adapter_from_name(""), "");
+    }
+}
