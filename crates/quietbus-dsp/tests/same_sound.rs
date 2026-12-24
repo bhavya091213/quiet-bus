@@ -1,14 +1,18 @@
 //! The fast strip must sound like the plain one it replaced.
 //!
-//! Allowed difference, as error level against signal level:
+//! Allowed difference, as error level against signal level, for the hand-picked
+//! settings in this file at 16, 48, 96 and 192 kHz:
 //! - steady settings: -115 dB, from the short log and power formulas
-//! - changing settings: -95 dB, or -72 dB at 96 kHz
+//! - changing settings: -95 dB, but -72 dB at 96 kHz and -60 dB at 192 kHz
+//!
+//! These are not limits for every setting. `random_settings` has the wider ones.
 //!
 //! Changes are allowed more because the old filters were noisier there. A band
 //! moved back to 0 dB kept adding its own rounding noise for good; now it goes
 //! silent. `a_band_back_at_zero_leaves_no_trace` checks that this is the reason.
 #![allow(clippy::unwrap_used)] // The clippy.toml switch misses test helpers.
 
+mod random_settings;
 mod reference;
 
 use std::f32::consts::PI;
@@ -21,6 +25,7 @@ const STEADY_LIMIT_DB: f64 = -115.0;
 const CHANGING_LIMIT_DB: f64 = -95.0;
 /// Low filters round worse the higher the sample rate.
 const CHANGING_LIMIT_96K_DB: f64 = -72.0;
+const CHANGING_LIMIT_192K_DB: f64 = -60.0;
 /// Odd on purpose, so blocks never line up with internal groups of samples.
 const BLOCK_FRAMES: usize = 333;
 
@@ -136,13 +141,17 @@ fn error_db(heard: &[f32], expected: &[f32]) -> f64 {
     10.0 * (error / signal).max(1.0e-30).log10()
 }
 
-/// Every signal, channel count and a low, usual and high sample rate.
+/// Every signal and channel count, from the lowest sample rate to the highest.
 fn compare_everywhere(name: &str, settings: &[StripSettings], hold: usize) {
-    for rate in [16_000.0, 48_000.0, 96_000.0] {
-        let limit = match (settings.len(), rate > 48_000.0) {
-            (1, _) => STEADY_LIMIT_DB,
-            (_, false) => CHANGING_LIMIT_DB,
-            (_, true) => CHANGING_LIMIT_96K_DB,
+    for rate in [16_000.0, 48_000.0, 96_000.0, 192_000.0] {
+        let limit = if settings.len() == 1 {
+            STEADY_LIMIT_DB
+        } else if rate <= 48_000.0 {
+            CHANGING_LIMIT_DB
+        } else if rate <= 96_000.0 {
+            CHANGING_LIMIT_96K_DB
+        } else {
+            CHANGING_LIMIT_192K_DB
         };
         for channels in [1, 2] {
             let frames = rate as usize * 4;
