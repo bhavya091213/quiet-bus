@@ -1,0 +1,92 @@
+//! Neural noise removal for the mic path.
+//!
+//! Every model runs on a worker thread. The audio thread only copies samples to
+//! and from lock-free queues, and reports a late result instead of waiting.
+//!
+//! To add a model, implement [`FrameModel`] in one file and list it in [`build`].
+
+mod deepfilter;
+mod denoiser;
+mod frame;
+mod resample;
+mod rnnoise;
+mod worker;
+
+use std::fmt;
+
+use quietbus_core::denoise::{ComputeTarget, NeuralModel};
+
+pub use deepfilter::DeepFilterNet3;
+pub use denoiser::NeuralDenoiser;
+pub use frame::{FrameModel, ModelError, ModelLoader, HOP, MODEL_RATE};
+pub use rnnoise::RnNoise;
+
+/// How to run a model.
+pub struct NeuralOptions {
+    /// Rate of the audio device. 44.1 and 48 kHz are tested.
+    pub sample_rate: u32,
+    /// Largest block the device delivers at once. It is part of the delay:
+    /// larger blocks than this make the model miss its deadline.
+    pub max_block: usize,
+    /// Time the worker gets for one 10 ms frame, on top of `max_block`. Longer
+    /// is safer on a busy machine and adds the same amount of delay.
+    pub deadline_ms: f32,
+    /// Where to run the model.
+    pub compute: ComputeTarget,
+    /// Runs first on the worker thread, so that a backend can raise its priority
+    /// or join the device's audio workgroup.
+    pub on_worker_start: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Default for NeuralOptions {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            max_block: 128,
+            deadline_ms: 5.0,
+            compute: ComputeTarget::Auto,
+            on_worker_start: None,
+        }
+    }
+}
+
+/// Why a model could not be started.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum NeuralError {
+    /// This build does not contain the model.
+    Unsupported(NeuralModel),
+    /// The rate, block size or deadline is out of range.
+    BadOptions,
+    /// The model itself failed to load.
+    Load(ModelError),
+    /// The system refused to start a thread.
+    Thread(std::io::Error),
+}
+
+impl fmt::Display for NeuralError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(model) => write!(f, "{model:?} is not available in this build"),
+            Self::BadOptions => f.write_str("unsupported sample rate, block size or deadline"),
+            Self::Load(error) => write!(f, "the noise model did not load: {error}"),
+            Self::Thread(error) => write!(f, "no thread for the noise model: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NeuralError {}
+
+/// Loads a model and starts its worker. Slow: never call it on an audio thread.
+///
+/// # Errors
+/// Returns an error when the model is not available or cannot start.
+pub fn build(model: NeuralModel, options: NeuralOptions) -> Result<NeuralDenoiser, NeuralError> {
+    let target = options.compute;
+    let load: ModelLoader = match model {
+        NeuralModel::RnNoise => Box::new(|| Ok(Box::new(RnNoise::new()))),
+        NeuralModel::DeepFilterNet3 => Box::new(move || Ok(Box::new(DeepFilterNet3::new(target)?))),
+        other => return Err(NeuralError::Unsupported(other)),
+    };
+    NeuralDenoiser::new(load, options)
+}
