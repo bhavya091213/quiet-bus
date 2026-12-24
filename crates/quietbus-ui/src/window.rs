@@ -48,7 +48,8 @@ struct Inner {
     fallbacks_seen: Cell<u32>,
     meters: Timer,
     ticks: Timer,
-    /// Fully covered by other windows, such as a game.
+    /// Hidden behind other windows, such as a game. macOS reports changes at
+    /// once; `tick` looks for itself, as Windows reports nothing.
     covered: Cell<bool>,
 }
 
@@ -119,7 +120,7 @@ impl Inner {
         desk.set_model_amount(noise.model_amount);
         self.show_room(&mixer);
 
-        desk.set_apps_on(mixer.are_apps_on());
+        desk.set_apps_on(mixer.are_apps_on() && !mixer.is_app_mixing_stopped());
         desk.set_apps_problem(mixer.apps_problem().unwrap_or_default().into());
         let apps = view::apps(&mixer);
         if self.lists.app_levels.row_count() != apps.len() {
@@ -176,6 +177,11 @@ impl Inner {
         if changed {
             self.list_mics();
         }
+        #[cfg(target_os = "macos")]
+        self.covered.set(crate::macos::is_covered());
+        #[cfg(windows)]
+        self.covered
+            .set(crate::windows::is_covered(self.window.window()));
         self.watch_visibility();
         if !self.meters.running() {
             return;
@@ -186,7 +192,9 @@ impl Inner {
         let is_late = fallbacks > self.fallbacks_seen.replace(fallbacks);
         let desk = self.desk();
         desk.set_delay(view::delay(mixer.mic_stats()).into());
-        desk.set_dropouts(view::dropouts(mixer.mic_stats(), is_late).into());
+        let apps = mixer.app_stats();
+        desk.set_app_delay(view::app_delay(apps).into());
+        desk.set_dropouts(view::dropouts(mixer.mic_stats(), apps, is_late).into());
         desk.set_cpu(view::cpu(self.cpu.borrow_mut().sample()).into());
     }
 
@@ -251,13 +259,22 @@ impl DeskWindow {
         self.0.window.window()
     }
 
-    /// Shows the window and wakes the meters.
+    /// Shows the window in front of all others and wakes the meters.
     ///
     /// # Errors
     /// Fails when the system cannot show a window.
     pub fn show(&self) -> Result<(), PlatformError> {
+        let window = self.window();
+        let was_shown = window.is_visible();
         self.0.window.show()?;
-        self.0.covered.set(false);
+        if !was_shown {
+            self.0.covered.set(false);
+        }
+        // Slint does nothing for a window that is minimised or behind others.
+        window.set_minimized(false);
+        window.with_winit_window(|window| window.focus_window());
+        #[cfg(target_os = "macos")]
+        crate::macos::raise_window();
         self.0.watch_visibility();
         self.0.tick();
         Ok(())
@@ -318,10 +335,15 @@ impl DeskWindow {
                 inner.edit(inner.selected.get(), |s| s.turn(knob, to));
             }
         });
+        on!(on_sent_to_cable, |inner, key| {
+            if let Some(index) = view::app_index(key) {
+                inner.change(|m| m.confirm_app_cable(index));
+            }
+        });
         on!(on_toggle_apps, |inner| inner
             // After a problem, pressing again means try again.
             .change(|m| m.set_apps_on(
-                m.apps_problem().is_some() || !m.are_apps_on()
+                m.is_app_mixing_stopped() || !m.are_apps_on()
             )));
     }
 

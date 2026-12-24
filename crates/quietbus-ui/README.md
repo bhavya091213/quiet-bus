@@ -20,10 +20,21 @@ cargo run -p quietbus-ui --example screenshot -- target/mixer.png
 | `meter.rs` | The level tap on the audio thread, and the ruler |
 | `view.rs`, `window.rs` | Mixer state to window, and window to mixer |
 | `app.rs` | Start-up and the tray icon |
-| `fake.rs` | A pretend platform |
+| `macos.rs`, `windows.rs` | Whether the window can be seen, and other system calls |
+| `fake.rs`, `fake/` | A pretend platform and pretend noise removal |
 
 A program supplies a `Platform` and a `NoiseLibrary`, then calls
 `quietbus_ui::run`.
+
+## Good to know
+
+- The meters rest while the window is closed, minimised or covered. The check for
+  a covered window on Windows compiles but has not been run on a PC yet.
+- Where apps must play into a virtual cable first (Windows), the user routes each
+  app in the system's sound settings and presses Done on its strip. Quietbus
+  cannot see whether that is true, so it mixes no app before then.
+- The delay under "You hear" adds the slowest strip to the shared output. A
+  backend must therefore not count the output device in both.
 
 ## Cost
 

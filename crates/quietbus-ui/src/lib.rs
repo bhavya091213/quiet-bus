@@ -14,6 +14,8 @@ pub mod noise;
 pub mod strip;
 mod view;
 mod window;
+#[cfg(windows)]
+mod windows;
 
 pub use app::{run, StartOptions};
 pub use window::DeskWindow;

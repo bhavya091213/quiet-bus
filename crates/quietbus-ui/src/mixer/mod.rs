@@ -59,6 +59,8 @@ pub struct Mic {
     stream: Option<Box<dyn ActiveStream>>,
     problem: Option<String>,
     fallbacks: Counter,
+    /// A copy of `noise` that a backend reads when it rebuilds the stream.
+    shared_noise: Arc<Mutex<DenoiseSettings>>,
 }
 
 /// One app's strip.
@@ -69,6 +71,8 @@ pub struct App {
     pub strip: Strip,
     /// False after the app has quit.
     pub is_present: bool,
+    /// The cable the user says this app plays into.
+    sent_to: Option<DeviceId>,
     stream: Option<Box<dyn ActiveStream>>,
     problem: Option<String>,
 }
@@ -77,12 +81,19 @@ pub struct App {
 pub struct Mixer {
     platform: Box<dyn Platform>,
     noise: Arc<dyn NoiseLibrary>,
-    seen_changes: Option<u64>,
+    /// The changes covered by the last complete list of devices, and of apps.
+    devices_seen: Option<u64>,
+    apps_seen: Option<u64>,
+    /// Why the last try to list them failed. The next tick tries again.
+    devices_problem: Option<String>,
+    app_list_problem: Option<String>,
     /// The microphone strip.
     pub mic: Mic,
     /// Every app seen so far. A place in this list never changes its app.
     pub apps: Vec<App>,
     apps_wanted: bool,
+    /// Where apps must play first, on systems that need it.
+    app_cable: Option<VirtualCable>,
     // Dropped after the strips that play into it.
     bus: Option<Box<dyn AppBus>>,
     apps_problem: Option<String>,
@@ -137,7 +148,10 @@ impl Mixer {
         let mut mixer = Self {
             platform,
             noise,
-            seen_changes: None,
+            devices_seen: None,
+            apps_seen: None,
+            devices_problem: None,
+            app_list_problem: None,
             mic: Mic {
                 strip: Strip::for_mic(),
                 noise: DenoiseSettings::default(),
@@ -148,9 +162,11 @@ impl Mixer {
                 stream: None,
                 problem: None,
                 fallbacks: Counter::default(),
+                shared_noise: Arc::default(),
             },
             apps: Vec::new(),
             apps_wanted: false,
+            app_cable: None,
             bus: None,
             apps_problem: None,
         };
@@ -176,24 +192,36 @@ impl Mixer {
             self.apps_problem = Some(explain(&error));
         }
         let changes = self.platform.changes();
-        let changed = self.seen_changes != Some(changes);
-        if changed {
-            self.seen_changes = Some(changes);
-            self.list_devices();
-            self.list_apps();
-            // Something was plugged in or started: worth another try.
-            self.mic.problem = None;
-            self.apps_problem = None;
-            self.apps.iter_mut().for_each(|app| app.problem = None);
+        let mut changed = false;
+        // A complete list means something was plugged in or started, so what
+        // failed before is worth another try. An incomplete one is read again
+        // on the next tick, and what was known stays.
+        if self.devices_seen != Some(changes) {
+            self.devices_problem = self.list_devices().err().map(|e| explain(&e));
+            if self.devices_problem.is_none() {
+                self.devices_seen = Some(changes);
+                self.mic.problem = None;
+                changed = true;
+            }
+        }
+        if self.apps_seen != Some(changes) {
+            self.app_list_problem = self.list_apps().err().map(|e| explain(&e));
+            if self.app_list_problem.is_none() {
+                self.apps_seen = Some(changes);
+                self.apps_problem = None;
+                self.apps.iter_mut().for_each(|app| app.problem = None);
+                changed = true;
+            }
         }
         self.keep_mic_running();
         self.keep_apps_running();
         changed
     }
 
-    fn list_devices(&mut self) {
-        self.mic.cable = self.platform.virtual_mic().unwrap_or_default();
-        let devices = self.platform.devices().unwrap_or_default();
+    fn list_devices(&mut self) -> Result<(), PlatformError> {
+        let cable = self.platform.virtual_mic()?;
+        let devices = self.platform.devices()?;
+        self.mic.cable = cable;
         self.mic.choices = mic::mic_choices(&devices, self.mic.cable.as_ref());
         if self.mic.chosen.is_none() {
             let default = devices
@@ -203,5 +231,6 @@ impl Mixer {
             let choices = &self.mic.choices;
             self.mic.chosen = choices.iter().find(is_default).or(choices.first()).cloned();
         }
+        Ok(())
     }
 }

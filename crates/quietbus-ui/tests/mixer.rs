@@ -157,6 +157,103 @@ fn a_missing_app_cable_is_explained() {
 }
 
 #[test]
+fn failed_lists_are_reported_and_tried_again() {
+    let platform = FakePlatform::default();
+    platform.fail_lists(true, true);
+    let mut mixer = Mixer::new(Box::new(platform.clone()), Arc::new(FakeNoise::default()));
+    assert!(mixer.apps_problem().unwrap().contains("apps are busy"));
+    mixer.set_mic_on(true);
+    assert!(problem(mixer.mic_condition()).contains("devices are busy"));
+
+    platform.fail_lists(false, false);
+    assert!(mixer.tick());
+    assert_eq!(mixer.apps_problem(), None);
+    assert_eq!(mixer.apps.len(), 4);
+    assert_eq!(mixer.mic_condition(), Condition::Running);
+    assert!(!mixer.tick(), "a complete list is not read again");
+}
+
+#[test]
+fn a_failed_list_keeps_what_was_known_and_running() {
+    let (platform, mut mixer) = mixer();
+    mixer.set_mic_on(true);
+    mixer.set_apps_on(true);
+    platform.fail_lists(true, true);
+    platform.plug_in();
+    mixer.tick();
+    assert_eq!(mixer.mic_choices().len(), 3);
+    assert_eq!(mixer.mic_condition(), Condition::Running);
+    assert_eq!(platform.captured_apps().len(), 4);
+    assert!(mixer.apps_problem().is_some());
+    assert!(!mixer.is_app_mixing_stopped());
+}
+
+#[test]
+fn a_broken_app_list_does_not_make_the_mic_retry_for_ever() {
+    let (platform, mut mixer) = mixer();
+    mixer.set_mic_on(true);
+    platform.fail_lists(false, true);
+    platform.plug_in();
+    mixer.tick();
+    platform.unplug_mic();
+    mixer.tick();
+    mixer.tick();
+    assert_eq!(platform.mic_starts(), 1);
+    assert!(problem(mixer.mic_condition()).contains("unplugged"));
+}
+
+#[test]
+fn a_rebuilt_mic_uses_the_amount_chosen_since_it_started() {
+    let platform = FakePlatform::default();
+    let noise = Arc::new(FakeNoise::default());
+    let mut mixer = Mixer::new(Box::new(platform.clone()), noise.clone());
+    mixer.set_mic_on(true);
+    mixer.set_noise(DenoiseSettings {
+        room_amount: 0.1,
+        ..mixer.mic.noise
+    });
+    platform.rebuild_mic().unwrap();
+    assert_eq!(platform.mic_starts(), 1);
+    assert_eq!(noise.built_with().unwrap().room_amount, 0.1);
+}
+
+#[test]
+fn app_sound_reports_its_own_delay_and_dropouts() {
+    let (platform, mut mixer) = mixer();
+    assert_eq!(mixer.app_stats(), None);
+    mixer.set_apps_on(true);
+    platform.drop_app_audio(2, 3);
+    let stats = mixer.app_stats().unwrap();
+    assert_eq!(stats.dropouts, 5);
+    // The slowest strip and then the shared output.
+    assert!(stats.latency_ms > 9.4, "{}", stats.latency_ms);
+}
+
+#[test]
+fn an_app_is_mixed_only_after_the_user_sent_it_to_the_cable() {
+    let (platform, mut mixer) = mixer();
+    platform.need_app_cable();
+    platform.add_app_cable("CABLE-B Input");
+    mixer.tick();
+    mixer.set_apps_on(true);
+    assert_eq!(mixer.apps_problem(), None);
+    assert!(platform.captured_apps().is_empty());
+    assert_eq!(mixer.cable_needed(&mixer.apps[0]), Some("CABLE-B Input"));
+
+    mixer.confirm_app_cable(0);
+    assert_eq!(platform.captured_apps(), ["app.discord"]);
+    assert_eq!(mixer.cable_needed(&mixer.apps[0]), None);
+    assert!(mixer.cable_needed(&mixer.apps[1]).is_some());
+}
+
+#[test]
+fn apps_captured_directly_need_no_cable() {
+    let (_, mut mixer) = mixer();
+    mixer.set_apps_on(true);
+    assert_eq!(mixer.cable_needed(&mixer.apps[0]), None);
+}
+
+#[test]
 fn meters_follow_the_sound_and_mute() {
     let (platform, mut mixer) = mixer();
     mixer.set_mic_on(true);

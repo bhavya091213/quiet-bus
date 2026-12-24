@@ -109,6 +109,45 @@ fn the_mic_list_switches_the_input() {
 }
 
 #[test]
+fn every_input_of_a_large_interface_can_be_chosen() {
+    let rig = rig();
+    rig.platform.add_input("Studio", 32);
+    rig.play(25);
+    rig.desk.with_mixer(|mixer| mixer.set_mic_on(true));
+    rig.press(225.0, 85.0);
+    let scroll = WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(225.0, 200.0),
+        delta_x: 0.0,
+        delta_y: -5_000.0,
+    };
+    rig.desk
+        .window()
+        .dispatch_event_with_result(scroll)
+        .unwrap();
+    rig.play(10);
+    // The last of twelve rows in sight.
+    rig.press(225.0, 414.0);
+    let route = rig.platform.last_route().unwrap();
+    assert_eq!(
+        (route.input.0.as_str(), route.input_channel),
+        ("Studio", 31)
+    );
+}
+
+#[test]
+fn the_user_confirms_that_an_app_plays_into_the_cable() {
+    let rig = rig();
+    rig.platform.need_app_cable();
+    rig.platform.add_app_cable("CABLE-B Input");
+    rig.play(25);
+    rig.press(934.0, 27.0);
+    assert!(rig.platform.captured_apps().is_empty());
+    // "Done" on Discord's strip.
+    rig.press(940.0, 100.0);
+    assert_eq!(rig.platform.captured_apps(), ["app.discord"]);
+}
+
+#[test]
 fn a_closed_window_keeps_the_audio_and_draws_nothing() {
     let rig = rig();
     rig.desk.with_mixer(|mixer| mixer.set_mic_on(true));

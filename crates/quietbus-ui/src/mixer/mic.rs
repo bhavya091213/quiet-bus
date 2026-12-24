@@ -1,7 +1,7 @@
 //! The microphone half of the mixer.
 
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use quietbus_core::denoise::DenoiseSettings;
 use quietbus_core::mic_chain::MicChain;
@@ -69,8 +69,11 @@ impl Mixer {
     }
 
     fn open_mic(&self) -> Result<Box<dyn ActiveStream>, String> {
-        let chosen = self.mic.chosen.as_ref().ok_or(NO_MIC)?;
-        let cable = self.mic.cable.as_ref().ok_or(NO_VIRTUAL_MIC)?;
+        // A list that could not be read says nothing about what is missing.
+        let missing = |what: &str| self.devices_problem.clone().unwrap_or(what.into());
+        let chosen = self.mic.chosen.as_ref().ok_or_else(|| missing(NO_MIC))?;
+        let cable = self.mic.cable.as_ref();
+        let cable = cable.ok_or_else(|| missing(NO_VIRTUAL_MIC))?;
         let route = MicRoute {
             input: chosen.device.clone(),
             input_channel: chosen.channel,
@@ -83,11 +86,13 @@ impl Mixer {
 
     fn mic_factory(&self) -> ProcessorFactory {
         let library = Arc::clone(&self.noise);
-        let settings = self.mic.noise;
+        let noise = Arc::clone(&self.mic.shared_noise);
         let shared = self.mic.strip.shared();
         let level = self.mic.strip.level();
         let fallbacks = Arc::clone(&self.mic.fallbacks);
         Box::new(move |format| {
+            // Read now: the amounts may have moved since the mic started.
+            let settings = *noise.lock().unwrap_or_else(PoisonError::into_inner);
             let denoiser = library.build(&settings).map_err(PlatformError::Os)?;
             let chain = MicChain::new(format.sample_rate, Arc::clone(&shared), denoiser)
                 .map_err(|error| PlatformError::Os(error.to_string()))?;
@@ -128,6 +133,8 @@ impl Mixer {
     pub fn set_noise(&mut self, settings: DenoiseSettings) {
         let restart = needs_restart(&self.mic.noise, &settings);
         self.mic.noise = settings;
+        let shared = &self.mic.shared_noise;
+        *shared.lock().unwrap_or_else(PoisonError::into_inner) = settings;
         self.noise
             .set_amounts(settings.room_amount, settings.model_amount);
         if restart {
@@ -147,7 +154,11 @@ impl Mixer {
         condition(
             self.mic.wanted,
             self.mic.stream.as_deref(),
-            self.mic.problem.as_ref(),
+            // A running mic does not care that the device list is out of date.
+            self.mic.problem.as_ref().or(self
+                .devices_problem
+                .as_ref()
+                .filter(|_| self.mic.stream.is_none())),
         )
     }
 

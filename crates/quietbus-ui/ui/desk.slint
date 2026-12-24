@@ -4,6 +4,8 @@ export struct StripView {
     name: string,
     note: string,
     problem: string,
+    // The cable the user must make this app play into first, or empty.
+    send-to: string,
     volume: float,
     volume-text: string,
     muted: bool,
@@ -60,6 +62,7 @@ export global Desk {
     in property <[KnobView]> knobs;
 
     in property <string> delay;
+    in property <string> app-delay;
     in property <string> cpu;
     in property <string> dropouts;
     in-out property <bool> about-open;
@@ -72,6 +75,7 @@ export global Desk {
     callback knob(int, float);
     callback toggle-mic();
     callback toggle-apps();
+    callback sent-to-cable(int);
     callback choose-mic(int);
     callback choose-preset(int);
     callback choose-model(int);

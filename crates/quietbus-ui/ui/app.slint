@@ -127,7 +127,7 @@ export component MixerWindow inherits Window {
                     padding: 14px;
                     padding-bottom: 6px;
                     Label { text: "You hear"; font-size: 21px; font-weight: 600; horizontal-stretch: 1; }
-                    LampButton { text: "Mix apps"; solid: true; on: Desk.apps-on && Desk.apps-problem == ""; pressed => { Desk.toggle-apps(); } }
+                    LampButton { text: "Mix apps"; solid: true; on: Desk.apps-on; pressed => { Desk.toggle-apps(); } }
                 }
                 if Desk.apps-problem != "": HorizontalLayout {
                     padding-left: 14px;
@@ -158,6 +158,7 @@ export component MixerWindow inherits Window {
                 padding-right: 14px;
                 spacing: 22px;
                 Label { text: Desk.delay; vertical-alignment: center; font-weight: 600; }
+                if Desk.app-delay != "": Label { text: Desk.app-delay; vertical-alignment: center; font-weight: 600; }
                 // Fixed in size and outside the layout: this text changes every
                 // second, and moving its neighbours would redraw the window.
                 Rectangle {

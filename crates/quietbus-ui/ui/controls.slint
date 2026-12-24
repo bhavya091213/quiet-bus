@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Ruler } from "theme.slint";
 
 export component Label inherits Text {
@@ -325,8 +326,11 @@ export component Choice {
     }
 }
 
-// A button that opens a list.
+// A button that opens a list. Long lists scroll.
 export component Picker {
+    // Twelve rows fit below every picker in the smallest window.
+    property <length> row-height: 27px;
+    property <length> list-height: min(root.options.length, 12) * root.row-height;
     in property <string> text;
     in property <[string]> options;
     in property <string> hint;
@@ -360,20 +364,33 @@ export component Picker {
     list := PopupWindow {
         y: root.height + 2px;
         width: root.width;
-        height: root.options.length * 27px + 6px;
+        height: root.list-height + 6px;
         Rectangle {
             background: Theme.trough;
             border-radius: 3px;
-            VerticalLayout {
-                padding: 3px;
+            rows := ScrollView {
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: root.list-height;
+                content-width: self.visible-width;
+                content-height: root.options.length * root.row-height;
                 for option[i] in root.options: Rectangle {
-                    height: 27px;
+                    y: i * root.row-height;
+                    height: root.row-height;
                     border-radius: 2px;
                     background: row.over || row.focused ? Theme.key : transparent;
                     accessible-role: list-item;
                     accessible-label: option;
                     accessible-action-default => { root.picked(i); }
                     Label { x: 7px; width: parent.width - 14px; text: option; overflow: elide; }
+                    // Keeps the row in sight when the keyboard moves through.
+                    property <bool> focused: row.focused;
+                    changed focused => {
+                        if (self.focused) {
+                            rows.content-y = clamp(rows.content-y, root.list-height - self.y - self.height, -self.y);
+                        }
+                    }
                     row := Pressable {
                         pressed => {
                             root.picked(i);

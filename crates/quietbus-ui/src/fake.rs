@@ -1,12 +1,9 @@
 //! A pretend platform for development and tests. It opens no device, asks for
 //! no permission and plays nothing.
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use quietbus_core::denoise::{DenoiseFailed, DenoiseSettings, Denoiser, NeuralModel};
 use quietbus_core::platform::{
     ActiveStream, AppAudioMethod, AppBus, AppId, AppSource, AudioApp, Device, DeviceId, Direction,
     MicPermission, MicRoute, OutputTarget, Platform, PlatformError, ProcessorFactory, StreamFormat,
@@ -14,12 +11,15 @@ use quietbus_core::platform::{
 };
 use quietbus_core::processor::BlockProcessor;
 
-use crate::noise::{NoiseLibrary, RoomSample};
+mod noise;
+pub use noise::FakeNoise;
 
 /// Frames in one pretend audio block: 10 ms.
 pub const BLOCK: usize = 480;
 /// Pretend delay of the devices, without the processor.
 const DEVICE_MS: f32 = 6.4;
+/// Pretend delay of the output that app strips are mixed into.
+const BUS_MS: f32 = 3.0;
 
 struct Slot {
     id: u64,
@@ -28,6 +28,8 @@ struct Slot {
     channels: usize,
     loudness: f32,
     processor: Box<dyn BlockProcessor>,
+    factory: ProcessorFactory,
+    dropouts: u64,
     ended: Option<PlatformError>,
 }
 
@@ -36,6 +38,10 @@ struct World {
     devices: Vec<Device>,
     apps: Vec<AudioApp>,
     cable: Option<VirtualCable>,
+    app_cables: Vec<VirtualCable>,
+    devices_fail: bool,
+    apps_fail: bool,
+    bus_dropouts: u64,
     permission: MicPermission,
     method: AppAudioMethod,
     slots: Vec<Slot>,
@@ -90,6 +96,10 @@ impl Default for FakePlatform {
                 app("Firefox", false),
             ],
             cable: Some(cable),
+            app_cables: Vec::new(),
+            devices_fail: false,
+            apps_fail: false,
+            bus_dropouts: 0,
             permission: MicPermission::Granted,
             method: AppAudioMethod::CaptureAndMute,
             slots: Vec::new(),
@@ -130,6 +140,53 @@ impl FakePlatform {
     /// Acts like Windows without a cable for apps.
     pub fn need_app_cable(&self) {
         self.world().method = AppAudioMethod::ThroughVirtualCable;
+    }
+
+    /// Installs a cable for apps, as the second one on Windows.
+    pub fn add_app_cable(&self, name: &str) {
+        let id = format!("cable-{name}");
+        self.change(|w| {
+            w.app_cables.push(VirtualCable {
+                playback: device(&id, name, Direction::Output, 2),
+                recording: device(&format!("{id}-out"), name, Direction::Input, 2),
+            });
+        });
+    }
+
+    /// Plugs in another input.
+    pub fn add_input(&self, name: &str, channels: u16) {
+        let added = device(name, name, Direction::Input, channels);
+        self.change(|w| w.devices.push(added));
+    }
+
+    /// Makes the system refuse to list devices, apps, both or neither.
+    pub fn fail_lists(&self, devices: bool, apps: bool) {
+        let mut world = self.world();
+        world.devices_fail = devices;
+        world.apps_fail = apps;
+    }
+
+    /// Loses sound `on_bus` times in the mix and `on_app` times in one app.
+    pub fn drop_app_audio(&self, on_bus: u64, on_app: u64) {
+        let mut world = self.world();
+        world.bus_dropouts += on_bus;
+        if let Some(slot) = world.slots.iter_mut().find(|s| s.app.is_some()) {
+            slot.dropouts += on_app;
+        }
+    }
+
+    /// Builds the mic's processor again, as when a headset changes format.
+    ///
+    /// # Errors
+    /// Fails when the factory does.
+    pub fn rebuild_mic(&self) -> Result<(), PlatformError> {
+        for slot in self.world().slots.iter_mut().filter(|s| s.app.is_none()) {
+            slot.processor = (slot.factory)(StreamFormat {
+                sample_rate: MIC_SAMPLE_RATE,
+                channels: 1,
+            })?;
+        }
+        Ok(())
     }
 
     /// Ends the mic stream, as when a device is unplugged.
@@ -220,6 +277,8 @@ impl FakePlatform {
             channels: usize::from(channels),
             loudness,
             processor,
+            factory,
+            dropouts: 0,
             ended: None,
         });
         Ok(Box::new(FakeStream {
@@ -240,7 +299,7 @@ impl ActiveStream for FakeStream {
         let slot = world.slots.iter().find(|s| s.id == self.id);
         let frames = slot.map_or(0, |s| s.processor.latency_frames());
         StreamStats {
-            dropouts: 0,
+            dropouts: slot.map_or(0, |s| s.dropouts),
             latency_ms: DEVICE_MS + frames as f32 / MIC_SAMPLE_RATE * 1_000.0,
         }
     }
@@ -265,7 +324,10 @@ struct FakeBus(FakePlatform);
 
 impl ActiveStream for FakeBus {
     fn stats(&self) -> StreamStats {
-        StreamStats::default()
+        StreamStats {
+            dropouts: self.0.world().bus_dropouts,
+            latency_ms: BUS_MS,
+        }
     }
 
     fn state(&self) -> StreamState {
@@ -298,11 +360,19 @@ impl Platform for FakePlatform {
     }
 
     fn devices(&self) -> Result<Vec<Device>, PlatformError> {
-        Ok(self.world().devices.clone())
+        let world = self.world();
+        if world.devices_fail {
+            return Err(PlatformError::Os("devices are busy".into()));
+        }
+        Ok(world.devices.clone())
     }
 
     fn audio_apps(&self) -> Result<Vec<AudioApp>, PlatformError> {
-        Ok(self.world().apps.clone())
+        let world = self.world();
+        if world.apps_fail {
+            return Err(PlatformError::Os("apps are busy".into()));
+        }
+        Ok(world.apps.clone())
     }
 
     fn virtual_mic(&self) -> Result<Option<VirtualCable>, PlatformError> {
@@ -310,7 +380,7 @@ impl Platform for FakePlatform {
     }
 
     fn app_cables(&self) -> Result<Vec<VirtualCable>, PlatformError> {
-        Ok(Vec::new())
+        Ok(self.world().app_cables.clone())
     }
 
     fn mic_permission(&self) -> MicPermission {
@@ -339,79 +409,5 @@ impl Platform for FakePlatform {
         _master: ProcessorFactory,
     ) -> Result<Box<dyn AppBus>, PlatformError> {
         Ok(Box::new(FakeBus(self.clone())))
-    }
-}
-
-/// Pretend noise removal: it only delays the audio, as a real model would.
-#[derive(Debug, Default)]
-pub struct FakeNoise {
-    sampling: AtomicBool,
-    /// Progress in percent. Grows each time the window asks.
-    heard: AtomicU32,
-}
-
-impl NoiseLibrary for FakeNoise {
-    fn latency_frames(&self, model: NeuralModel) -> Option<usize> {
-        match model {
-            NeuralModel::None => Some(0),
-            NeuralModel::RnNoise => Some(960),
-            NeuralModel::DeepFilterNet3 | NeuralModel::DpdfNet2 => Some(1_920),
-            _ => None,
-        }
-    }
-
-    fn has_accelerator(&self) -> bool {
-        true
-    }
-
-    fn build(&self, settings: &DenoiseSettings) -> Result<Option<Box<dyn Denoiser>>, String> {
-        let delay = self
-            .latency_frames(settings.model)
-            .ok_or("This model is not in this build")?;
-        Ok((delay > 0).then(|| Box::new(Delay(vec![0.0; delay].into())) as Box<dyn Denoiser>))
-    }
-
-    fn set_amounts(&self, _room: f32, _model: f32) {}
-
-    fn sample_room(&self) {
-        self.heard.store(0, Ordering::Relaxed);
-        self.sampling.store(true, Ordering::Relaxed);
-    }
-
-    fn room_sample(&self) -> RoomSample {
-        if !self.sampling.load(Ordering::Relaxed) {
-            return RoomSample::Missing;
-        }
-        match self.heard.load(Ordering::Relaxed) {
-            100.. => RoomSample::Ready,
-            percent => {
-                self.heard.fetch_add(4, Ordering::Relaxed);
-                RoomSample::Listening(percent as f32 / 100.0)
-            }
-        }
-    }
-}
-
-struct Delay(VecDeque<f32>);
-
-impl Denoiser for Delay {
-    fn process(&mut self, input: &[f32], output: &mut [f32]) -> Result<(), DenoiseFailed> {
-        for (x, y) in input.iter().zip(output) {
-            self.0.push_back(*x);
-            *y = self.0.pop_front().unwrap_or(0.0);
-        }
-        Ok(())
-    }
-
-    fn latency_frames(&self) -> usize {
-        self.0.len()
-    }
-
-    fn sample_rate(&self) -> f32 {
-        MIC_SAMPLE_RATE
-    }
-
-    fn reset(&mut self) {
-        self.0.iter_mut().for_each(|s| *s = 0.0);
     }
 }

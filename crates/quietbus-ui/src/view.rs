@@ -23,6 +23,7 @@ fn strip_view(key: i32, name: &str, note: &str, problem: String, strip: &Strip) 
         name: name.into(),
         note: note.into(),
         problem: problem.into(),
+        send_to: SharedString::default(),
         volume: strip.volume(),
         volume_text: format!("{} dB", decibels(strip.settings().output_gain_db)).into(),
         muted: strip.is_muted(),
@@ -62,7 +63,10 @@ fn app(mixer: &Mixer, index: usize, app: &App) -> StripView {
         (_, false) => "Silent",
     };
     let key = i32::try_from(index + 1).unwrap_or(i32::MAX);
-    strip_view(key, &app.app.name, note, problem(condition), &app.strip)
+    StripView {
+        send_to: mixer.cable_needed(app).unwrap_or_default().into(),
+        ..strip_view(key, &app.app.name, note, problem(condition), &app.strip)
+    }
 }
 
 /// Strips of the apps that run now.
@@ -175,12 +179,24 @@ pub fn delay(stats: Option<StreamStats>) -> String {
     })
 }
 
-/// Trouble the user would hear, most useful first.
-pub fn dropouts(stats: Option<StreamStats>, noise_is_late: bool) -> String {
+/// Delay of what the user hears. Empty while no app is mixed.
+pub fn app_delay(stats: Option<StreamStats>) -> String {
+    stats.map_or(String::new(), |s| {
+        format!("You hear apps {:.0} ms late", s.latency_ms)
+    })
+}
+
+/// Trouble someone would hear, most useful first. Counts the mic and the apps.
+pub fn dropouts(
+    mic: Option<StreamStats>,
+    apps: Option<StreamStats>,
+    noise_is_late: bool,
+) -> String {
     if noise_is_late {
         return "Noise removal cannot keep up. Pick a lighter model.".into();
     }
-    match stats.map(|s| s.dropouts) {
+    let running = [mic, apps].into_iter().flatten();
+    match running.map(|s| s.dropouts).reduce(|a, b| a + b) {
         None => String::new(),
         Some(0) => "No dropouts".into(),
         Some(1) => "1 dropout".into(),
@@ -236,13 +252,25 @@ mod tests {
     }
 
     #[test]
+    fn app_dropouts_count_also_while_the_mic_is_off() {
+        let lossy = StreamStats {
+            dropouts: 2,
+            latency_ms: 12.0,
+        };
+        assert_eq!(dropouts(None, Some(lossy), false), "2 dropouts");
+        assert_eq!(dropouts(Some(lossy), Some(lossy), false), "4 dropouts");
+        assert_eq!(dropouts(None, None, false), "");
+        assert_eq!(app_delay(Some(lossy)), "You hear apps 12 ms late");
+    }
+
+    #[test]
     fn slow_noise_removal_is_the_first_thing_to_report() {
         let stats = StreamStats {
             dropouts: 3,
             latency_ms: 8.4,
         };
-        assert_eq!(dropouts(Some(stats), false), "3 dropouts");
-        assert!(dropouts(Some(stats), true).contains("lighter model"));
+        assert_eq!(dropouts(Some(stats), None, false), "3 dropouts");
+        assert!(dropouts(Some(stats), None, true).contains("lighter model"));
         assert_eq!(delay(Some(stats)), "8 ms from your mic to the call");
     }
 }
