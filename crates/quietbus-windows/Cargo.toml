@@ -10,9 +10,13 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# Its pure logic has tests, which `cargo test` skips for examples by default.
+# Their pure logic has tests, which `cargo test` skips for examples by default.
 [[example]]
 name = "probe"
+test = true
+
+[[example]]
+name = "stream"
 test = true
 
 [dependencies]
