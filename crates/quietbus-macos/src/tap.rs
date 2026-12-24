@@ -20,7 +20,7 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
 use quietbus_core::platform::{Direction, PlatformError};
 
 use crate::session::End;
-use crate::{devices, hal};
+use crate::{devices, hal, watch};
 
 /// Copies what a set of processes plays, as stereo. Only Quietbus sees it.
 pub struct Tap {
@@ -133,6 +133,7 @@ impl TapDevice {
     /// Current rate and channels.
     pub fn end(&self) -> Result<End, PlatformError> {
         Ok(End {
+            service: watch::restarts(),
             object: self.0,
             rate: hal::get(self.0, hal::global(kAudioDevicePropertyNominalSampleRate))?,
             channels: devices::channels(self.0, Direction::Input)?,
@@ -149,13 +150,13 @@ impl Drop for TapDevice {
 
 fn device_description(tap_uid: &NSString) -> Retained<NSDictionary<NSString, AnyObject>> {
     let taps = NSArray::from_retained_slice(&[dictionary(&[(kAudioSubTapUIDKey, tap_uid)])]);
-    let uid = NSUUID::new().UUIDString();
+    let uid = format!("{}{}", devices::CAPTURE_UID, NSUUID::new().UUIDString());
     dictionary(&[
         (
             kAudioAggregateDeviceNameKey,
             &NSString::from_str("Quietbus app"),
         ),
-        (kAudioAggregateDeviceUIDKey, &uid),
+        (kAudioAggregateDeviceUIDKey, &NSString::from_str(&uid)),
         (kAudioAggregateDeviceIsPrivateKey, &NSNumber::new_i32(1)),
         (kAudioAggregateDeviceTapListKey, &taps),
     ])
@@ -182,6 +183,9 @@ mod tests {
             |key: &CStr| description.objectForKey(&NSString::from_str(&key.to_string_lossy()));
         let private = value(kAudioAggregateDeviceIsPrivateKey).unwrap();
         assert_eq!(private.downcast_ref::<NSNumber>().unwrap().as_i32(), 1);
+        let uid = value(kAudioAggregateDeviceUIDKey).unwrap();
+        let uid = uid.downcast_ref::<NSString>().unwrap().to_string();
+        assert!(uid.starts_with(devices::CAPTURE_UID) && uid.len() > devices::CAPTURE_UID.len());
         let taps = value(kAudioAggregateDeviceTapListKey).unwrap();
         assert_eq!(taps.downcast_ref::<NSArray>().unwrap().count(), 1);
         assert!(value(objc2_core_audio::kAudioAggregateDeviceSubDeviceListKey).is_none());

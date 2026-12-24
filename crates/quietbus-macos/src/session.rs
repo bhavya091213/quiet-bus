@@ -21,7 +21,8 @@ use quietbus_core::platform::{
 use crate::io::IoProc;
 use crate::mic::Event;
 use crate::mic_io::{Health, MicInput, MicOutput};
-use crate::watch::Listener;
+use crate::recovery::Pulse;
+use crate::watch::{self, Listener};
 use crate::{devices, hal};
 
 /// Device buffer we ask for, in frames at 48 kHz.
@@ -37,23 +38,28 @@ pub struct End {
     pub object: AudioObjectID,
     pub rate: f64,
     pub channels: u16,
+    /// Value of [`watch::restarts`]. A new audio service forgets our callbacks
+    /// even when the device looks the same.
+    pub service: u64,
 }
 
 impl End {
     pub fn read(id: &DeviceId, side: Direction) -> Result<Self, PlatformError> {
+        // Read first, so a restart in between shows up as a change.
+        let service = watch::restarts();
         let object = devices::find(id)?;
         let channels = devices::channels(object, side)?;
         if channels == 0 {
-            return Err(PlatformError::Unsupported(format!(
-                "device {} has no {side:?} side",
-                id.0
-            )));
+            // `devices::list` has no such entry either. It can happen for a
+            // moment while the device changes its format.
+            return Err(PlatformError::DeviceNotFound(id.clone()));
         }
         let rate = hal::get(object, hal::global(kAudioDevicePropertyNominalSampleRate))?;
         Ok(Self {
             object,
             rate,
             channels,
+            service,
         })
     }
 }
@@ -86,6 +92,8 @@ pub struct Session {
     pub monitor: BridgeMonitor,
     /// Delay of everything except the bridge, in milliseconds.
     pub fixed_delay_ms: f32,
+    /// For the input and the output.
+    pulses: [Pulse; 2],
     _listeners: Vec<Listener>,
     _input: IoProc<MicInput>,
     _output: IoProc<MicOutput>,
@@ -127,18 +135,30 @@ impl Session {
             + f64::from(output_block) * 2_000.0 / ends.output.rate
             + hardware_delay_ms(ends.output, Direction::Output);
 
-        health.silent_frames.store(0, Ordering::Relaxed);
+        health.begin();
         let listeners = watch_ends(ends, events)?;
         let input = MicInput::new(route.input_channel, writer, max_block, Arc::clone(health));
         let output = MicOutput::new(reader, processor, max_block, Arc::clone(health));
+        let input = IoProc::start(ends.input.object, Direction::Input, input)?;
+        let output = IoProc::start(ends.output.object, Direction::Output, output)?;
         Ok(Self {
             ends,
             monitor,
             fixed_delay_ms: fixed_delay_ms as f32,
+            pulses: [Pulse::new(Instant::now()), Pulse::new(Instant::now())],
             _listeners: listeners,
-            _input: IoProc::start(ends.input.object, Direction::Input, input)?,
-            _output: IoProc::start(ends.output.object, Direction::Output, output)?,
+            _input: input,
+            _output: output,
         })
+    }
+
+    /// Whether either device stopped calling us.
+    pub fn stalled(&mut self, health: &Health) -> bool {
+        let now = Instant::now();
+        let [input, output] = &mut self.pulses;
+        let input = input.stopped(now, health.input_calls.load(Ordering::Relaxed));
+        let output = output.stopped(now, health.output_calls.load(Ordering::Relaxed));
+        input || output
     }
 }
 
@@ -245,6 +265,24 @@ pub fn watch_end(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_side_the_device_lacks_is_not_found() {
+        let devices = devices::list().unwrap();
+        for device in &devices {
+            let other = match device.direction {
+                Direction::Input => Direction::Output,
+                Direction::Output => Direction::Input,
+            };
+            if !devices
+                .iter()
+                .any(|d| d.id == device.id && d.direction == other)
+            {
+                let missing = PlatformError::DeviceNotFound(device.id.clone());
+                assert_eq!(End::read(&device.id, other), Err(missing));
+            }
+        }
+    }
 
     #[test]
     fn buffers_last_equally_long_and_respect_the_device() {

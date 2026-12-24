@@ -11,6 +11,7 @@ mod io;
 mod mic;
 mod mic_io;
 mod permission;
+mod recovery;
 mod session;
 mod tap;
 mod watch;

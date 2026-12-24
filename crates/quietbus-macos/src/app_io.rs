@@ -21,6 +21,8 @@ const LEAVE_TIMEOUT: Duration = Duration::from_millis(200);
 /// Written by one app's capture callback.
 #[derive(Debug, Default)]
 pub struct TapHealth {
+    /// Callbacks in the current session.
+    pub calls: AtomicU64,
     pub skips: AtomicU64,
     /// Blocks that held anything but exact zeros.
     pub loud_blocks: AtomicU64,
@@ -52,6 +54,7 @@ impl IoCallback for TapInput {
         };
         self.skips
             .check(time, samples.len() / channels, &self.health.skips);
+        self.health.calls.fetch_add(1, Ordering::Relaxed);
         let mut loud = false;
         for block in samples.chunks(self.stereo.len() / 2 * channels) {
             let mut filled = 0;
@@ -218,6 +221,15 @@ impl Drop for Seat {
     }
 }
 
+/// Written by the output's callback.
+#[derive(Debug, Default)]
+pub struct BusHealth {
+    /// Callbacks since the output was last opened.
+    pub calls: AtomicU64,
+    /// Blocks lost since the bus was created.
+    pub skips: AtomicU64,
+}
+
 /// Playing side: mixes every strip, runs the master and plays the result.
 pub struct BusOutput {
     slots: Arc<Slots>,
@@ -226,7 +238,7 @@ pub struct BusOutput {
     /// Zero-based output channels for left and right.
     pair: [usize; 2],
     skips: SkipDetector,
-    skipped: Arc<AtomicU64>,
+    health: Arc<BusHealth>,
 }
 
 impl BusOutput {
@@ -235,7 +247,7 @@ impl BusOutput {
         master: Box<dyn BlockProcessor>,
         max_block: usize,
         pair: [usize; 2],
-        skipped: Arc<AtomicU64>,
+        health: Arc<BusHealth>,
     ) -> Self {
         Self {
             slots,
@@ -243,7 +255,7 @@ impl BusOutput {
             mix: vec![0.0; max_block.max(1) * 2],
             pair,
             skips: SkipDetector::default(),
-            skipped,
+            health,
         }
     }
 }
@@ -256,7 +268,8 @@ impl IoCallback for BusOutput {
             .map(|(channels, samples)| samples.len() / channels)
             .max()
             .unwrap_or(0);
-        self.skips.check(time, frames, &self.skipped);
+        self.skips.check(time, frames, &self.health.skips);
+        self.health.calls.fetch_add(1, Ordering::Relaxed);
         let mut done = 0;
         while done < frames {
             let count = (frames - done).min(self.mix.len() / 2);

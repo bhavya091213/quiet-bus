@@ -1,6 +1,6 @@
 //! The output app strips are mixed into. It follows the user's default device.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -15,9 +15,10 @@ use quietbus_core::platform::{
     ProcessorFactory, StreamFormat, StreamState, StreamStats, VirtualCable,
 };
 
-use crate::app_io::{BusOutput, Slots};
+use crate::app_io::{BusHealth, BusOutput, Slots};
 use crate::io::IoProc;
-use crate::mic::{stopped, Event, RestartLimit, REOPEN_ATTEMPTS, REOPEN_INTERVAL};
+use crate::mic::{stopped, Event};
+use crate::recovery::{may_pass, Pulse, RestartLimit, REOPEN_ATTEMPTS, REOPEN_INTERVAL};
 use crate::session::{hardware_delay_ms, shrink_buffer, watch_end, End};
 use crate::watch::Listener;
 use crate::{app_stream, devices, hal};
@@ -43,23 +44,30 @@ pub enum BusPhase {
     Ended(PlatformError),
 }
 
-/// Shared by the bus, its control thread and its apps. Never locked on an
-/// audio thread.
+/// Shared by the bus, its control thread and its apps. Audio threads only use
+/// `health` and never lock.
 pub struct BusShared {
     phase: Mutex<BusPhase>,
-    skips: Arc<AtomicU64>,
+    health: Arc<BusHealth>,
 }
 
 impl BusShared {
     pub fn new(phase: BusPhase) -> Self {
         Self {
             phase: Mutex::new(phase),
-            skips: Arc::default(),
+            health: Arc::default(),
         }
     }
 
+    /// `Starting` until the output has asked for audio. Until then apps must
+    /// not be muted, or nobody would hear them.
     pub fn phase(&self) -> BusPhase {
-        self.lock().clone()
+        match self.lock().clone() {
+            BusPhase::Open(_) if self.health.calls.load(Ordering::Relaxed) == 0 => {
+                BusPhase::Starting
+            }
+            phase => phase,
+        }
     }
 
     fn enter(&self, phase: BusPhase) {
@@ -138,6 +146,7 @@ fn stereo_pair(
 struct BusSession {
     place: Place,
     slots: Arc<Slots>,
+    pulse: Pulse,
     _listeners: Vec<Listener>,
     proc: Option<IoProc<BusOutput>>,
 }
@@ -186,8 +195,9 @@ impl Control {
             master,
             block as usize,
             place.pair,
-            Arc::clone(&self.shared.skips),
+            Arc::clone(&self.shared.health),
         );
+        self.shared.health.calls.store(0, Ordering::Relaxed);
         let proc = IoProc::start(end.object, Direction::Output, output)?;
         self.generation += 1;
         self.shared.enter(BusPhase::Open(Output {
@@ -200,6 +210,7 @@ impl Control {
         Ok(BusSession {
             place,
             slots,
+            pulse: Pulse::new(Instant::now()),
             _listeners: listeners,
             proc: Some(proc),
         })
@@ -218,19 +229,25 @@ impl Control {
         let mut restarts = RestartLimit::default();
         while !stopped(&self.inbox, CHECK_INTERVAL) {
             let place = Place::read(&self.target, self.cable.as_ref());
-            if place.as_ref() == Ok(&session.place) {
+            let changed = place.as_ref() != Ok(&session.place);
+            let calls = self.shared.health.calls.load(Ordering::Relaxed);
+            let stalled = session.pulse.stopped(Instant::now(), calls);
+            if !changed && !stalled {
                 continue;
             }
-            restarts.record(Instant::now())?;
+            if changed {
+                restarts.record(Instant::now())?;
+            }
+            // Apps leave the mix now, which brings their originals back.
             self.shared.enter(BusPhase::Starting);
+            self.shared.health.skips.fetch_add(1, Ordering::Relaxed);
             drop(session);
             let mut attempt = 1;
             session = loop {
                 match self.open() {
                     Ok(session) => break session,
                     // The default takes a moment to move off an unplugged device.
-                    Err(PlatformError::Os(_) | PlatformError::DeviceNotFound(_))
-                        if attempt < REOPEN_ATTEMPTS => {}
+                    Err(error) if may_pass(&error) && attempt < REOPEN_ATTEMPTS => {}
                     Err(error) => return Err(error),
                 }
                 attempt += 1;
@@ -282,7 +299,7 @@ pub fn open(
 impl ActiveStream for MacAppBus {
     fn stats(&self) -> StreamStats {
         StreamStats {
-            dropouts: self.shared.skips.load(Ordering::Relaxed),
+            dropouts: self.shared.health.skips.load(Ordering::Relaxed),
             latency_ms: match self.shared.phase() {
                 BusPhase::Open(output) => output.delay_ms,
                 BusPhase::Starting | BusPhase::Ended(_) => 0.0,
@@ -332,6 +349,22 @@ impl Drop for MacAppBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apps_wait_until_the_output_asks_for_audio() {
+        let shared = BusShared::new(BusPhase::Open(Output {
+            generation: 1,
+            rate: 48_000.0,
+            block: 64,
+            delay_ms: 3.0,
+            slots: Arc::default(),
+        }));
+        assert!(matches!(shared.phase(), BusPhase::Starting));
+        shared.health.calls.store(1, Ordering::Relaxed);
+        assert!(matches!(shared.phase(), BusPhase::Open(_)));
+        shared.enter(BusPhase::Starting);
+        assert!(matches!(shared.phase(), BusPhase::Starting));
+    }
 
     #[test]
     fn picks_channels_the_device_has() {

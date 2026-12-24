@@ -1,6 +1,6 @@
 //! What the mic path does inside the two audio callbacks.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use quietbus_core::bridge::{BridgeReader, BridgeWriter};
@@ -11,12 +11,22 @@ use crate::io::{Buffers, IoCallback};
 /// Written by the audio callbacks, read by everyone else.
 #[derive(Debug, Default)]
 pub struct Health {
-    pub input_running: AtomicBool,
-    pub output_running: AtomicBool,
+    /// Callbacks in the current session. They stand still when a device stalls.
+    pub input_calls: AtomicU64,
+    pub output_calls: AtomicU64,
     /// Blocks the devices skipped.
     pub skips: AtomicU64,
     /// Input frames since the last one that was not exactly zero.
     pub silent_frames: AtomicU64,
+}
+
+impl Health {
+    /// Called before a session starts. Skips add up over all sessions.
+    pub fn begin(&self) {
+        self.input_calls.store(0, Ordering::Relaxed);
+        self.output_calls.store(0, Ordering::Relaxed);
+        self.silent_frames.store(0, Ordering::Relaxed);
+    }
 }
 
 /// Notices blocks the system never delivered, such as after an overload.
@@ -83,7 +93,7 @@ impl IoCallback for MicInput {
             } else {
                 self.health.silent_frames.store(0, Ordering::Relaxed);
             }
-            self.health.input_running.store(true, Ordering::Relaxed);
+            self.health.input_calls.fetch_add(1, Ordering::Relaxed);
             return;
         }
     }
@@ -150,7 +160,7 @@ impl IoCallback for MicOutput {
             }
             done += count;
         }
-        self.health.output_running.store(true, Ordering::Relaxed);
+        self.health.output_calls.fetch_add(1, Ordering::Relaxed);
     }
 }
 

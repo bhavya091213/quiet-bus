@@ -117,8 +117,11 @@ fn the_chosen_channel_reaches_the_first_two_output_channels() {
         assert_eq!(frame[2..], [0.0, 0.0]);
     }
     assert_eq!(monitor.dropouts(), 0);
-    assert!(health.input_running.load(Ordering::Relaxed));
-    assert!(health.output_running.load(Ordering::Relaxed));
+    assert_eq!(health.input_calls.load(Ordering::Relaxed), 200);
+    assert_eq!(health.output_calls.load(Ordering::Relaxed), 200);
+    health.begin();
+    assert_eq!(health.input_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(health.output_calls.load(Ordering::Relaxed), 0);
 }
 
 #[test]

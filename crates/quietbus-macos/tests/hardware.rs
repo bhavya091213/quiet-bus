@@ -80,9 +80,15 @@ fn an_app_runs_through_the_mix() {
         .unwrap();
     let stream = bus.add_app(AppSource::App(AppId(app)), strip()).unwrap();
     std::thread::sleep(Duration::from_secs(1));
-    let settled = stream.stats();
+    let settled = (stream.stats().dropouts, bus.stats().dropouts);
+    // The private capture device must not be offered as a microphone.
+    let devices = MacPlatform.devices().unwrap();
+    assert!(devices.iter().all(|d| !d.id.0.starts_with("QuietbusTap-")));
     std::thread::sleep(Duration::from_secs(4));
-    println!("{:?} {:?}", stream.state(), stream.stats());
+    let (strip_stats, bus_stats) = (stream.stats(), bus.stats());
+    println!("strip: {:?} {strip_stats:?}", stream.state());
+    println!("output only: {:?} {bus_stats:?}", bus.state());
     assert_eq!(stream.state(), StreamState::Running);
-    assert_eq!(stream.stats().dropouts, settled.dropouts);
+    assert_eq!(bus.state(), StreamState::Running);
+    assert_eq!((strip_stats.dropouts, bus_stats.dropouts), settled);
 }

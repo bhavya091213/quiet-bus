@@ -17,6 +17,10 @@ const OWN_MIC_UID: &str = "QuietbusMic_UID";
 /// Start of every BlackHole device's unique id. Users may already have one.
 const BLACKHOLE_UID: &str = "BlackHole";
 
+/// Start of the unique id of each private device an app is captured through.
+/// Other programs cannot see those, but this one can.
+pub const CAPTURE_UID: &str = "QuietbusTap-";
+
 pub fn scope(direction: Direction) -> AudioObjectPropertyScope {
     match direction {
         Direction::Input => kAudioObjectPropertyScopeInput,
@@ -50,6 +54,9 @@ fn describe(
         object,
         hal::global(kAudioDevicePropertyDeviceUID),
     )?);
+    if is_own_capture(&id) {
+        return Ok(Vec::new());
+    }
     let name = hal::get_string(object, hal::global(kAudioObjectPropertyName))?;
     let transport = hal::get::<u32>(object, hal::global(kAudioDevicePropertyTransportType));
     let is_virtual = transport.is_ok_and(|t| t == kAudioDeviceTransportTypeVirtual);
@@ -95,9 +102,18 @@ fn count_channels(words: &[u64]) -> u16 {
     u16::try_from(total).unwrap_or(u16::MAX)
 }
 
-/// Finds a connected device.
+/// Capture devices are not for the user: one chosen as the mic would send an
+/// app's sound into the call.
+fn is_own_capture(id: &DeviceId) -> bool {
+    id.0.starts_with(CAPTURE_UID)
+}
+
+/// Finds a connected device that [`list`] may show.
 pub fn find(id: &DeviceId) -> Result<AudioObjectID, PlatformError> {
     let missing = || PlatformError::DeviceNotFound(id.clone());
+    if is_own_capture(id) {
+        return Err(missing());
+    }
     let object = hal::device_by_uid(&id.0)?.ok_or_else(missing)?;
     let alive = hal::get::<u32>(object, hal::global(kAudioDevicePropertyDeviceIsAlive));
     match alive {
@@ -169,6 +185,13 @@ mod tests {
         assert_eq!(count_channels(&[2, 2 | size, 0, 8 | size, 0]), 10);
         assert_eq!(count_channels(&[0]), 0);
         assert_eq!(count_channels(&[]), 0);
+    }
+
+    #[test]
+    fn only_our_capture_devices_are_kept_from_the_user() {
+        assert!(is_own_capture(&DeviceId(format!("{CAPTURE_UID}1234"))));
+        assert!(!is_own_capture(&DeviceId(OWN_MIC_UID.into())));
+        assert!(!is_own_capture(&DeviceId("BuiltInMicrophoneDevice".into())));
     }
 
     #[test]

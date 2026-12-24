@@ -16,10 +16,11 @@ use quietbus_core::platform::{
 use crate::app_bus::{BusPhase, BusShared, Output};
 use crate::app_io::{Seat, Strip, TapHealth, TapInput};
 use crate::io::IoProc;
-use crate::mic::{stopped, Event, REOPEN_ATTEMPTS, REOPEN_INTERVAL};
-use crate::session::{shrink_buffer, End, JITTER_MS};
+use crate::mic::{stopped, Event};
+use crate::recovery::{may_pass, REOPEN_ATTEMPTS, REOPEN_INTERVAL};
+use crate::session::{hardware_delay_ms, shrink_buffer, End, JITTER_MS};
 use crate::tap::{Tap, TapDevice};
-use crate::watchdog::{Verdict, Watchdog};
+use crate::watchdog::{Heard, Verdict, Watchdog};
 use crate::{apps, watch};
 
 /// How soon the original is muted again once a silent tap comes back.
@@ -109,6 +110,9 @@ impl ActiveStream for AppStream {
             Phase::Open {
                 no_signal: true, ..
             } => StreamState::NoSignal,
+            Phase::Open { .. } if self.shared.health.calls.load(Ordering::Relaxed) == 0 => {
+                StreamState::Starting
+            }
             Phase::Open { .. } => StreamState::Running,
             Phase::Ended(error) => StreamState::Ended(error.clone()),
         }
@@ -168,6 +172,8 @@ impl Session {
         .map_err(|error| PlatformError::Unsupported(error.to_string()))?;
         let monitor = reader.monitor();
         let processing_ms = processor.latency_frames() as f64 * 1_000.0 / output.rate;
+        let capture_ms = half_block_ms + hardware_delay_ms(end, Direction::Input);
+        shared.health.calls.store(0, Ordering::Relaxed);
         let input = TapInput::new(writer, max_block, Arc::clone(&shared.health));
         let input = IoProc::start(end.object, Direction::Input, input)?;
         let gate = Arc::new(AtomicBool::new(audible));
@@ -175,7 +181,7 @@ impl Session {
         let seat = output.slots.add(strip)?;
         shared.enter(Phase::Open {
             monitor,
-            delay_ms: (half_block_ms + processing_ms) as f32 + output.delay_ms,
+            delay_ms: (capture_ms + processing_ms) as f32 + output.delay_ms,
             no_signal: !audible,
         });
         Ok(Self {
@@ -243,6 +249,7 @@ pub fn start(
         processes,
         playing,
         watchdog: Watchdog::new(Instant::now()),
+        away: true,
     };
     let session = match control.bus.phase() {
         BusPhase::Open(output) => Some(control.open(&output)?),
@@ -271,6 +278,8 @@ struct Control {
     processes: Vec<AudioObjectID>,
     playing: bool,
     watchdog: Watchdog,
+    /// The app or the output was missing since the last session.
+    away: bool,
 }
 
 impl Control {
@@ -282,13 +291,16 @@ impl Control {
 
     fn open(&mut self, output: &Output) -> Result<Session, PlatformError> {
         let audible = !self.watchdog.no_signal();
-        Session::open(
+        let session = Session::open(
             &self.processes,
             output,
             &mut self.factory,
             &self.shared,
             audible,
-        )
+        )?;
+        self.watchdog.session_opened(Instant::now(), self.away);
+        self.away = false;
+        Ok(session)
     }
 
     /// Returns `Ok` when the user removes the app.
@@ -309,7 +321,7 @@ impl Control {
                 BusPhase::Starting => None,
                 BusPhase::Ended(error) => return Err(error),
             };
-            let regrouped = self.follow_processes()?;
+            let regrouped = self.follow_processes();
             let mut keep = match (&mut session, &output) {
                 (Some(open), Some(output)) => {
                     open.generation == output.generation
@@ -335,6 +347,7 @@ impl Control {
                 self.shared.enter(Phase::Starting);
             }
             let Some(output) = output.filter(|_| !self.processes.is_empty()) else {
+                self.away = true;
                 continue;
             };
             match self.open(&output) {
@@ -342,33 +355,37 @@ impl Control {
                     session = Some(open);
                     failures = 0;
                 }
-                Err(PlatformError::Os(_)) if failures + 1 < REOPEN_ATTEMPTS => failures += 1,
+                Err(error) if may_pass(&error) && failures + 1 < REOPEN_ATTEMPTS => failures += 1,
                 Err(error) => return Err(error),
             }
         }
     }
 
     /// Reads the app's processes again if anything moved. True when they are
-    /// not the ones the tap was given.
-    fn follow_processes(&mut self) -> Result<bool, PlatformError> {
+    /// not the ones the tap was given. When the list cannot be read, the old one
+    /// stays and the next tick tries again.
+    fn follow_processes(&mut self) -> bool {
         let changes = watch::changes();
         if changes == self.changes {
-            return Ok(false);
+            return false;
         }
+        let Ok((processes, playing)) = apps::processes_of(&self.app) else {
+            return false;
+        };
         self.changes = changes;
-        let (processes, playing) = apps::processes_of(&self.app)?;
         self.playing = playing;
         let regrouped = processes != self.processes;
         self.processes = processes;
-        Ok(regrouped)
+        regrouped
     }
 
     /// Asks the watchdog. False when the capture must be built again.
     fn supervise(&mut self, session: Option<&mut Session>) -> bool {
-        let loud_blocks = self.shared.health.loud_blocks.load(Ordering::Relaxed);
-        let verdict = self
-            .watchdog
-            .check(Instant::now(), self.playing, loud_blocks);
+        let heard = Heard {
+            calls: self.shared.health.calls.load(Ordering::Relaxed),
+            loud_blocks: self.shared.health.loud_blocks.load(Ordering::Relaxed),
+        };
+        let verdict = self.watchdog.check(Instant::now(), self.playing, heard);
         let audible = match verdict {
             Verdict::Rebuild => return false,
             Verdict::Fine => true,

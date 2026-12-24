@@ -126,6 +126,9 @@ fn only_sound_counts_as_signal() {
     let mut app = join(&slots);
     play(&mut [(&mut app, [0.0, 0.0])], &mut output);
     assert_eq!(app.health.loud_blocks.load(Ordering::Relaxed), 0);
+    // Silence still shows that both devices are alive.
+    assert_eq!(app.health.calls.load(Ordering::Relaxed), 50);
+    assert_eq!(output.health.calls.load(Ordering::Relaxed), 50);
     play(&mut [(&mut app, [0.0, 1.0e-6])], &mut output);
     assert_eq!(app.health.loud_blocks.load(Ordering::Relaxed), 50);
 }

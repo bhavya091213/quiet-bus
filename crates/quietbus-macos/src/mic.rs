@@ -1,6 +1,5 @@
 //! Keeps a mic route running while devices change.
 
-use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,18 +14,14 @@ use quietbus_core::platform::{
 
 use crate::mic_io::Health;
 use crate::permission;
+use crate::recovery::{may_pass, RestartLimit, REOPEN_ATTEMPTS, REOPEN_INTERVAL};
 use crate::session::{Ends, Session};
 
-/// Catches what no notification reports, such as a restarted audio service.
+/// Catches what no notification reports, such as a device that stops calling.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const PERMISSION_INTERVAL: Duration = Duration::from_millis(200);
-pub const REOPEN_ATTEMPTS: usize = 5;
-pub const REOPEN_INTERVAL: Duration = Duration::from_millis(200);
 /// Exact zeros for this long mean a muted or blocked mic. Real ones have noise.
 const SILENCE_SECONDS: f64 = 2.0;
-/// More restarts than this within the window means another app fights us.
-const MAX_RESTARTS: usize = 8;
-const RESTART_WINDOW: Duration = Duration::from_secs(10);
 
 pub enum Event {
     DeviceChanged,
@@ -92,8 +87,6 @@ impl Shared {
     fn restarting(&self) {
         self.enter(Phase::Starting);
         self.status().earlier_dropouts += 1;
-        self.health.input_running.store(false, Ordering::Relaxed);
-        self.health.output_running.store(false, Ordering::Relaxed);
     }
 
     /// A long gap can count twice: as a skipped block and as an empty bridge.
@@ -121,8 +114,8 @@ impl Shared {
             Phase::Open { input_rate, .. } => *input_rate,
         };
         let health = &self.health;
-        let running = health.input_running.load(Ordering::Relaxed)
-            && health.output_running.load(Ordering::Relaxed);
+        let running = health.input_calls.load(Ordering::Relaxed) > 0
+            && health.output_calls.load(Ordering::Relaxed) > 0;
         let silent = health.silent_frames.load(Ordering::Relaxed) as f64;
         if !running {
             StreamState::Starting
@@ -232,10 +225,16 @@ impl Control {
         };
         let mut restarts = RestartLimit::default();
         while !self.stopped(CHECK_INTERVAL) {
-            if Ends::read(&self.route)? == session.ends {
+            // A failed read counts as a change: devices refuse for a moment
+            // while they switch format. `reopen` finds out whether it lasts.
+            let changed = Ends::read(&self.route).as_ref() != Ok(&session.ends);
+            let stalled = session.stalled(&self.shared.health);
+            if !changed && !stalled {
                 continue;
             }
-            restarts.record(Instant::now())?;
+            if changed {
+                restarts.record(Instant::now())?;
+            }
             // Stop the old callbacks before the new ones start.
             drop(session);
             self.shared.restarting();
@@ -247,12 +246,12 @@ impl Control {
         Ok(())
     }
 
-    /// Opens again after a change. A device can refuse for a moment while it
-    /// switches format. `None` when the stream was stopped meanwhile.
+    /// Opens again after a change, with some patience. `None` when the stream
+    /// was stopped meanwhile.
     fn reopen(&mut self) -> Result<Option<Session>, PlatformError> {
         for _ in 1..REOPEN_ATTEMPTS {
             match self.open() {
-                Err(PlatformError::Os(_)) => {}
+                Err(error) if may_pass(&error) => {}
                 other => return other.map(Some),
             }
             if self.stopped(REOPEN_INTERVAL) {
@@ -303,24 +302,6 @@ pub fn stopped(inbox: &Receiver<Event>, wait: Duration) -> bool {
     }
 }
 
-/// Gives up when another app keeps changing the device back.
-#[derive(Default)]
-pub struct RestartLimit(VecDeque<Instant>);
-
-impl RestartLimit {
-    pub fn record(&mut self, now: Instant) -> Result<(), PlatformError> {
-        self.0
-            .retain(|then| now.duration_since(*then) < RESTART_WINDOW);
-        self.0.push_back(now);
-        if self.0.len() > MAX_RESTARTS {
-            return Err(PlatformError::Os(
-                "another app keeps changing the device's format".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,8 +342,9 @@ mod tests {
         assert_eq!(shared.state(), StreamState::Starting);
         shared.enter(open_phase());
         assert_eq!(shared.state(), StreamState::Starting);
-        shared.health.input_running.store(true, Ordering::Relaxed);
-        shared.health.output_running.store(true, Ordering::Relaxed);
+        shared.health.input_calls.store(1, Ordering::Relaxed);
+        assert_eq!(shared.state(), StreamState::Starting);
+        shared.health.output_calls.store(1, Ordering::Relaxed);
         assert_eq!(shared.state(), StreamState::Running);
         shared.health.silent_frames.store(96_000, Ordering::Relaxed);
         assert_eq!(shared.state(), StreamState::NoSignal);
@@ -382,20 +364,6 @@ mod tests {
         assert_eq!(shared.state(), StreamState::Starting);
         shared.enter(open_phase());
         assert_eq!(shared.stats().dropouts, 3);
-    }
-
-    #[test]
-    fn gives_up_only_when_restarts_come_quickly() {
-        let start = Instant::now();
-        let mut slow = RestartLimit::default();
-        for n in 0..50 {
-            assert!(slow.record(start + RESTART_WINDOW * n).is_ok());
-        }
-        let mut quick = RestartLimit::default();
-        for _ in 0..MAX_RESTARTS {
-            assert!(quick.record(start).is_ok());
-        }
-        assert!(quick.record(start).is_err());
     }
 
     #[test]

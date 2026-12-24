@@ -82,7 +82,9 @@ the measured plan in [MACOS.md](MACOS.md).
   mic inputs stay closed. macOS does not report a refused capture permission, so
   a tap that gives only zeros is reported as `NoSignal` and the original is
   unmuted. After 30 seconds of zeros the tap is rebuilt, and after 30 more the
-  original is unmuted, so the next sound can start unprocessed. **Measure** the
+  original is unmuted, so the next sound can start unprocessed. An output that
+  stops asking for audio is opened again, and the originals are heard until it
+  asks again. **Measure** the
   delay, and whether muting a call app upsets its echo cancellation.
 - **Windows:** process loopback only copies the audio. The original keeps
   playing, so an app must play into a virtual cable first. One cable is already
