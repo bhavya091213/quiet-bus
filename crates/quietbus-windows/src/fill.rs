@@ -25,11 +25,12 @@ pub(crate) struct Refill {
 /// Decides how much audio waits in the render buffer.
 ///
 /// The first wakes keep the buffer full of silence, because a device may start
-/// unevenly. After that, one period plus a small guard waits. The engine takes one period per
-/// wake, so the guard is still there each time. An empty buffer means a wake was
-/// missed and the listener heard a gap, so the guard grows. It shrinks again, one
-/// small step at a time, once it was larger than needed for a while. So one stall
-/// does not raise the delay for good, and a device that needs the guard keeps it.
+/// unevenly. After that, one period plus a small guard waits. The engine takes one
+/// period per wake, so the guard is still there each time. An empty buffer means a
+/// wake was missed and the listener heard a gap, so the guard grows. It shrinks
+/// again, one small step at a time, once it was larger than needed for a while. So
+/// one stall does not raise the delay for good, and a device that needs the guard
+/// keeps it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RenderFill {
     level: u32,
@@ -74,9 +75,15 @@ impl RenderFill {
         self.level
     }
 
+    /// Only silence waits, so a stall cannot be heard yet.
+    pub(crate) fn is_warming_up(&self) -> bool {
+        self.warm_up > 0
+    }
+
     pub(crate) fn on_wake(&mut self, waiting: u32) -> Refill {
         if self.warm_up > 0 {
-            self.warm_up -= 1;
+            // A device that has taken nothing has not really started.
+            self.warm_up -= u32::from(waiting < self.capacity);
             return Refill {
                 frames: self.capacity.saturating_sub(waiting),
                 is_warm_up: true,
@@ -161,9 +168,24 @@ mod tests {
     fn warmed_up(period: u32, capacity: u32) -> RenderFill {
         let mut fill = RenderFill::new(period, capacity, 48_000);
         for _ in 0..WARM_UP_WAKES {
-            assert!(fill.on_wake(capacity).is_warm_up);
+            assert!(fill.on_wake(capacity - period).is_warm_up);
         }
         fill
+    }
+
+    #[test]
+    fn a_device_that_starts_late_still_gets_a_whole_warm_up() {
+        let mut fill = RenderFill::new(480, 1_056, 48_000);
+        for _ in 0..20 {
+            let refill = fill.on_wake(1_056);
+            assert!(refill.is_warm_up && refill.frames == 0);
+        }
+        for _ in 0..WARM_UP_WAKES {
+            assert!(fill.is_warming_up());
+            assert_eq!(fill.on_wake(96).frames, 960);
+        }
+        assert!(!fill.is_warming_up());
+        assert!(!fill.on_wake(576).is_warm_up);
     }
 
     const fn plays(frames: u32, ran_empty: bool) -> Refill {

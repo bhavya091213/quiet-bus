@@ -120,6 +120,7 @@ impl Render {
             } else {
                 match stall.check(waiting) {
                     Progress::Moving => {}
+                    Progress::Stalled if fill.is_warming_up() => {}
                     Progress::Stalled => meters.count_loss(),
                     // No allocation: this error carries only its code.
                     Progress::Stuck => return Err(Error::from_hresult(ERROR_TIMEOUT.to_hresult())),
