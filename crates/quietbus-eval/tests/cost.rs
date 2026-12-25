@@ -3,18 +3,11 @@
 #![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::hint::black_box;
 
 use quietbus_eval::Meter;
-
-/// Virtual machines, such as GitHub's Macs, do not count instructions.
-fn is_virtual_machine() -> bool {
-    let answer = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.hv_vmm_present"])
-        .output()
-        .unwrap();
-    answer.stdout.trim_ascii() == b"1"
-}
 
 fn work(rounds: u64) -> (f64, f64) {
     let meter = Meter::start();
@@ -28,8 +21,7 @@ fn work(rounds: u64) -> (f64, f64) {
 
 #[test]
 fn twice_the_work_on_another_thread_costs_twice_as_much() {
-    if is_virtual_machine() {
-        eprintln!("skipped: a virtual machine has no instruction counter");
+    if common::has_no_counter() {
         return;
     }
     let (small, _) = work(50_000_000);

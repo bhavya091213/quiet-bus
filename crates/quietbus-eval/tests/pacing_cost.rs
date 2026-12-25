@@ -2,6 +2,8 @@
 #![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use quietbus_eval::{
     evaluate, find_choice, Choice, NoiseKind, Pace, Scene, SceneOptions, Setup, Subject,
 };
@@ -21,6 +23,9 @@ fn million_instructions_per_second(scene: &Scene, pace: Pace) -> f64 {
 
 #[test]
 fn waiting_between_blocks_is_not_charged_to_the_denoiser() {
+    if common::has_no_counter() {
+        return;
+    }
     let options = SceneOptions {
         seconds: 3.0,
         ..SceneOptions::default()

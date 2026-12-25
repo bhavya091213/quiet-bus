@@ -101,12 +101,15 @@ fn play(denoiser: &mut NeuralDenoiser, input: &[f32]) -> (Vec<f32>, Vec<bool>) {
     let mut good = vec![false; input.len()];
     let sizes = [1, 64, 127, 480, 1_024, 333];
     let (mut at, mut turn) = (0, 0);
+    // Against the clock: single sleeps end late, and together they would play
+    // so slowly that a stall fits into the deadline.
+    let start = Instant::now();
     while at < input.len() {
         let end = (at + sizes[turn % sizes.len()]).min(input.len());
         let ok = denoiser.process(&input[at..end], &mut output[at..end]);
         good[at..end].fill(ok.is_ok());
-        let seconds = (end - at) as f32 / denoiser.sample_rate();
-        std::thread::sleep(Duration::from_secs_f32(seconds));
+        let due = Duration::from_secs_f32(end as f32 / denoiser.sample_rate());
+        std::thread::sleep(due.saturating_sub(start.elapsed()));
         (at, turn) = (end, turn + 1);
     }
     (output, good)

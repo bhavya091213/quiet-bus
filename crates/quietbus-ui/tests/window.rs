@@ -96,6 +96,15 @@ impl Rig {
         answer
     }
 
+    /// Plays until `is_so`, for at most 100 frames. A busy computer plays frames
+    /// slowly, so what takes real time is waited for and not counted in frames.
+    fn play_until(&self, is_so: impl Fn(&Self) -> bool) -> bool {
+        (0..100).any(|_| {
+            self.play(1);
+            is_so(self)
+        })
+    }
+
     /// Plays for a while and counts how often the window was drawn.
     fn play(&self, frames: usize) -> usize {
         (0..frames)
@@ -308,15 +317,13 @@ fn a_slow_mixer_is_admitted_and_a_message_can_be_closed() {
     let rig = rig();
     rig.platform.open_slowly(Duration::from_millis(2_500));
     rig.click(316.0, 27.0);
-    rig.play(30);
-    assert!(rig.desk.notice().starts_with("Still working"));
+    assert!(rig.play_until(|rig| rig.desk.notice().starts_with("Still working")));
     assert!(rig.desk.settle());
     rig.play(2);
     assert_eq!(rig.desk.notice(), "");
 
     rig.desk.with_mixer(|_| panic!("a test crash"));
-    rig.play(25);
-    assert!(rig.desk.notice().contains("fault"));
+    assert!(rig.play_until(|rig| rig.desk.notice().contains("fault")));
     rig.click(936.0, 492.0);
     rig.play(25);
     assert_eq!(rig.desk.notice(), "");
@@ -330,19 +337,10 @@ fn a_mic_from_last_time_can_be_muted_while_an_output_is_slow() {
         // Slow to list its devices too, which a closed message must not hide.
         std::thread::sleep(Duration::from_millis(3_000));
     });
-    // The message comes after a second of real time. A busy computer plays
-    // frames slowly, so wait for the message and not for a number of frames.
-    let is_admitted = (0..50).any(|_| {
-        rig.play(1);
-        rig.desk.notice().contains("not being sent yet")
-    });
-    assert!(is_admitted, "{:?}", rig.desk.notice());
+    assert!(rig.play_until(|rig| rig.desk.notice().contains("not being sent yet")));
     assert_eq!(rig.platform.mic_output(), 0.0);
     rig.click(936.0, 492.0);
-    let is_live = (0..100).any(|_| {
-        rig.play(1);
-        rig.platform.mic_output() > 0.01
-    });
+    let is_live = rig.play_until(|rig| rig.platform.mic_output() > 0.01);
     assert!(is_live, "calls hear the mic");
     // The window takes the first report on its next look, one frame later.
     rig.play(2);
@@ -355,8 +353,7 @@ fn a_mic_from_last_time_can_be_muted_while_an_output_is_slow() {
         assert_eq!(rig.platform.mic_output(), 0.0);
     }
     assert!(rig.platform.captured_apps().is_empty(), "still opening");
-    rig.play(25);
-    assert!(rig.desk.notice().starts_with("Still working"));
+    assert!(rig.play_until(|rig| rig.desk.notice().starts_with("Still working")));
     assert!(rig.ask(|mixer| mixer.snapshot().mic.strip.config.is_muted()));
 }
 
