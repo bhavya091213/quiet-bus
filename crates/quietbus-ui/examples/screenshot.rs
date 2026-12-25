@@ -1,6 +1,9 @@
 //! Draws the window with made-up audio into a PNG file, without a screen.
 //!
-//! `cargo run -p quietbus-ui --example screenshot -- target/mixer.png [about|plugins|adding]`
+//! `cargo run -p quietbus-ui --example screenshot -- target/mixer.png [scene]`
+//!
+//! Scenes: `first`, `about`, `off`, `busy` (Mute and mic off were pressed while
+//! a driver hangs), `starting`, `plugins` and `adding` (a plugin).
 
 use std::error::Error;
 use std::sync::Arc;
@@ -30,10 +33,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let platform = FakePlatform::default();
     let fake = platform.clone();
     let noise = Arc::new(FakeNoise::default());
+    let scene = arguments.next();
+    let is_starting = scene.as_deref() == Some("starting");
     let plugins = Plugins::new(Arc::new(FakePlugins), None);
     let board = plugins.board();
     let desk = DeskWindow::new(
         Engine::start(move || {
+            if is_starting {
+                std::thread::sleep(Duration::from_secs(4));
+            }
             let mut mixer = Mixer::with_plugins(Box::new(fake), noise, None, board);
             let mut mic = mixer.snapshot().mic.strip.config;
             mic.noise = DenoiseSettings {
@@ -50,7 +58,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         })?,
         plugins,
     )?;
-    let scene = arguments.next();
     if scene.as_deref() != Some("first") {
         desk.with_mixer(|mixer| {
             mixer.set_mic_on(true);
@@ -70,8 +77,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => {}
     }
     desk.show()?;
-    if !desk.settle() {
+    if !is_starting && !desk.settle() {
         return Err("the mixer is stuck".into());
+    }
+    if scene.as_deref() == Some("busy") {
+        desk.with_mixer(|_| std::thread::sleep(Duration::from_secs(4)));
+        // "Send my mic", then the mute buttons of the mic and the first app.
+        for (x, y) in [(316.0, 27.0), (332.0, 118.0), (944.0, 68.0)] {
+            headless::press(desk.window(), x, y);
+        }
     }
     for _ in 0..110 {
         platform.step();
@@ -122,4 +136,9 @@ fn add_plugins(desk: &DeskWindow, screen: &headless::Screen, platform: &FakePlat
     press(FIRST_APP);
     press(ADD);
     press((FIRST_FOUND.0, FIRST_FOUND.1 + FOUND_HEIGHT));
+    // Restarts the app for the plugin's delay, which the bottom line then shows.
+    desk.with_mixer(|mixer| {
+        mixer.tick();
+    });
+    step();
 }

@@ -65,6 +65,17 @@ fn processing_never_allocates_at_any_block_length() {
             assert_eq!(after, before, "{kind:?} with {length} samples");
         }
     }
+
+    // Shutting, staying shut and opening again.
+    let line = mixer.snapshot().mic.strip.line;
+    let hold = line.hold();
+    let before = ALLOCATIONS.with(Cell::get);
+    computer.process(|k| matches!(k, Kind::Mic(_)), &mut audio);
+    assert_eq!(audio.last(), Some(&0.0));
+    drop(hold);
+    computer.process(|k| matches!(k, Kind::Mic(_)), &mut audio);
+    let after = ALLOCATIONS.with(Cell::get);
+    assert_eq!(after, before, "while held");
 }
 
 #[test]

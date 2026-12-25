@@ -1,14 +1,16 @@
 # quietbus-ui
 
 The mixer window. It draws with Slint's software renderer and uses no GPU for
-drawing. Closing the window keeps the audio running; the tray icon brings the
-window back and quits the program.
+drawing. Closing the window keeps the audio running. The tray icon, the Dock and
+starting the program again bring the window back; the tray icon and Cmd+Q quit.
 
 ```bash
 # The real window on a pretend computer: no microphone, no sound
 cargo run --release -p quietbus-ui --example fake
 # A picture of it, without a screen
 cargo run -p quietbus-ui --example screenshot -- target/mixer.png
+# On a Mac: checks the Dock, a second copy, the menu bar icon and quitting
+cargo run -p quietbus-ui --example shell
 ```
 
 ## Parts
@@ -20,7 +22,8 @@ cargo run -p quietbus-ui --example screenshot -- target/mixer.png
 | `meter.rs` | The level tap on the audio thread, and the ruler |
 | `view.rs`, `window.rs` | Mixer state to window, and window to mixer |
 | `plugins.rs`, `editor.rs` | Plugin rows, the scan, and the windows plugins draw in (macOS only so far) |
-| `app.rs` | Start-up and the tray icon |
+| `app.rs` | Start-up, the tray icon and quitting |
+| `instance.rs` | Keeps a second copy from running beside the first |
 | `macos.rs`, `windows.rs` | Whether the window can be seen, and other system calls |
 | `fake.rs`, `fake/` | A pretend platform and pretend noise removal |
 

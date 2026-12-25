@@ -155,6 +155,11 @@ impl NoiseFactory for NoiseRemoval {
         self.status(strip).and_then(|status| status.problem())
     }
 
+    fn missed_blocks(&self, strip: &StripId) -> u32 {
+        self.status(strip)
+            .map_or(0, |status| status.missed_blocks())
+    }
+
     fn start_learning(&self) -> Result<(), String> {
         lock(&self.room).start_learning()
     }

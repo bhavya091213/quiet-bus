@@ -29,6 +29,7 @@ export struct StripView {
     volume: float,
     volume-text: string,
     muted: bool,
+    // Asked to be silent, but it can still be heard.
     eq: bool,
     deesser: bool,
     compressor: bool,
@@ -57,7 +58,14 @@ export struct ChoiceView {
 export global Desk {
     in property <StripView> mic;
     in property <float> mic-level;
+    // False until the mixer has reported once.
+    in property <bool> ready;
     in property <bool> mic-on;
+    // On, but nothing is sent yet.
+    in property <bool> mic-armed;
+    // Asked to go off, but it may still be heard.
+    in property <bool> mic-stopping;
+    in property <string> mic-problem;
     in property <string> mic-input;
     in property <[string]> mic-inputs;
     in property <string> mic-advice;
@@ -75,6 +83,8 @@ export global Desk {
     in property <string> room-note;
 
     in property <bool> apps-on;
+    in property <bool> apps-armed;
+    in property <bool> apps-can-retry;
     in property <string> apps-problem;
     in property <[StripView]> apps;
     in property <[float]> app-levels;
@@ -119,6 +129,8 @@ export global Desk {
     callback choose-output(int);
     callback toggle-mic();
     callback toggle-apps();
+    callback retry-mic();
+    callback retry-apps();
     callback choose-mic(int);
     callback choose-preset(int);
     callback choose-model(int);

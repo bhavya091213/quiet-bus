@@ -9,6 +9,10 @@ out="$target_dir/macos"
 readonly here repo target_dir out
 readonly rust_target="aarch64-apple-darwin"
 readonly app="$out/Quietbus.app"
+# Opens plugin files in a process of its own.
+readonly scanner="quietbus-plugin-scan"
+# Licence texts that must travel with every copy of the app.
+readonly notices=(LICENSE THIRD_PARTY.md OFL.txt RUST-CRATES.txt RUST-STANDARD-LIBRARY.html)
 
 # The crate and program inside the app. The mixer window takes over from the
 # command-line program as soon as it has a program of its own.

@@ -126,6 +126,36 @@ fn a_new_delay_restarts_the_strip_once_and_is_reported() {
 }
 
 #[test]
+fn the_shown_delay_holds_noise_removal_and_plugins_once_each() {
+    let shown = |id: &StripId, model, plugin: usize| {
+        let computer = Computer::new();
+        let (mut mixer, mailbox, _) = running(&computer, id, model);
+        let format = mailbox.wanted().unwrap();
+        let offered = mailbox.offer(chain(format, 1.0, plugin));
+        assert_ne!(offered, Offered::Outdated);
+        mixer.tick();
+        mixer.tick();
+        let snapshot = mixer.snapshot();
+        let strip = match id {
+            StripId::Mic => &snapshot.mic.strip,
+            StripId::App(_) => &snapshot.apps[0].strip,
+        };
+        strip.stats.unwrap().latency_ms
+    };
+    for id in [StripId::Mic, strip_of("Discord")] {
+        let bare = shown(&id, NeuralModel::None, 0);
+        let cleaned = shown(&id, NeuralModel::DeepFilterNet3, 0);
+        let both = shown(&id, NeuralModel::DeepFilterNet3, 480);
+        // An app's noise removal has a limiter of its own, which is idle but
+        // delays as much as the strip's. The fake devices take 5 ms.
+        let idle = if id == StripId::Mic { 0.0 } else { bare - 5.0 };
+        // The fake model needs 960 frames and the plugin 480, at 48 kHz.
+        assert!((cleaned - bare - idle - 20.0).abs() < 0.01, "{id:?}");
+        assert!((both - cleaned - 10.0).abs() < 0.01, "{id:?}");
+    }
+}
+
+#[test]
 fn a_restart_for_another_reason_keeps_the_plugins() {
     for id in [StripId::Mic, strip_of("Discord")] {
         let computer = Computer::new();

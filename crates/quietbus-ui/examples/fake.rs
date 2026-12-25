@@ -21,6 +21,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let options = StartOptions {
         mixing: true,
         hidden: has("hidden"),
+        ..StartOptions::default()
     };
     let make = |board| {
         let noise = Arc::new(FakeNoise::default());

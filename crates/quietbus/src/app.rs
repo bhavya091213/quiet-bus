@@ -25,9 +25,10 @@ struct AppInMix {
 impl ActiveStream for AppInMix {
     fn stats(&self) -> StreamStats {
         let strip = self.strip.stats();
+        let bus = self.bus.stats();
         StreamStats {
-            dropouts: strip.dropouts + self.bus.stats().dropouts,
-            ..strip
+            dropouts: strip.dropouts + bus.dropouts,
+            latency_ms: strip.latency_ms + bus.latency_ms,
         }
     }
 
@@ -105,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn dropouts_of_the_output_are_reported_too() {
+    fn dropouts_and_delay_of_the_output_are_reported_too() {
         let fake = |dropouts, latency_ms| {
             Box::new(Fake(StreamStats {
                 dropouts,
@@ -118,8 +119,8 @@ mod tests {
         };
         let wanted = StreamStats {
             dropouts: 5,
-            // The strip's delay already includes the output.
-            latency_ms: 8.0,
+            // The strip's delay leaves out the output.
+            latency_ms: 13.0,
         };
         assert_eq!(both.stats(), wanted);
     }

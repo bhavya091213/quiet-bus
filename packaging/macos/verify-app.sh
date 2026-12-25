@@ -15,23 +15,38 @@ done
 [[ -f "$bundle/Contents/Resources/$(plist_value "$plist" CFBundleIconFile).icns" ]] ||
   fail "the icon is missing"
 
-program="$bundle/Contents/MacOS/$(plist_value "$plist" CFBundleExecutable)"
-[[ -x "$program" ]] || fail "$program is not a program"
-[[ "$(lipo -archs "$program")" == arm64 ]] || fail "the program is not arm64 only"
-wanted="$(plist_value "$plist" LSMinimumSystemVersion)"
-actual="$(vtool -show-build "$program" | awk '$1 == "minos" { print $2 }')"
-[[ "$actual" == "$wanted" ]] || fail "built for macOS $actual, Info.plist says $wanted"
+for notice in "${notices[@]}"; do
+  [[ -s "$bundle/Contents/Resources/$notice" ]] || fail "$notice is missing"
+done
+for script in uninstall.sh common.sh; do
+  [[ -s "$bundle/Contents/Resources/uninstall-mic/$script" ]] ||
+    fail "uninstall-mic/$script is missing"
+done
+
+# Checks one program: check_program <path> <file with its only entitlements>
+check_program() {
+  local program="$1" name wanted actual signature
+  name="$(basename "$program")"
+  [[ -f "$program" && -x "$program" ]] || fail "$name is not a program"
+  [[ "$(lipo -archs "$program")" == arm64 ]] || fail "$name is not arm64 only"
+  wanted="$(plist_value "$plist" LSMinimumSystemVersion)"
+  actual="$(vtool -show-build "$program" | awk '$1 == "minos" { print $2 }')"
+  [[ "$actual" == "$wanted" ]] ||
+    fail "$name is built for macOS $actual, Info.plist says $wanted"
+
+  codesign --verify --strict --verbose=2 "$program"
+  # Captured first: with pipefail, `grep -q` closing the pipe early would fail.
+  signature="$(codesign --display --verbose=2 "$program" 2>&1)"
+  grep -Eq 'flags=0x[0-9a-f]+\(.*runtime.*\)' <<<"$signature" ||
+    fail "$name lacks the hardened runtime"
+  wanted="$(plutil -convert xml1 -o - "$2")"
+  actual="$(codesign --display --entitlements - --xml "$program" 2>/dev/null |
+    plutil -convert xml1 -o - -)" || fail "$name has no entitlements"
+  [[ "$actual" == "$wanted" ]] || fail "$name has other entitlements than $(basename "$2")"
+}
 
 codesign --verify --strict --verbose=2 "$bundle"
-# Captured first: with pipefail, `grep -q` closing the pipe early would fail.
-signature="$(codesign --display --verbose=2 "$bundle" 2>&1)"
-grep -Eq 'flags=0x[0-9a-f]+\(.*runtime.*\)' <<<"$signature" ||
-  fail "the hardened runtime is off"
-entitlements="$(codesign --display --entitlements - --xml "$bundle" 2>/dev/null)"
-microphone="$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw -o - - <<<"$entitlements")" ||
-  fail "the microphone entitlement is missing"
-[[ "$microphone" == true ]] || fail "the microphone entitlement is off"
-plugins="$(plutil -extract 'com\.apple\.security\.cs\.disable-library-validation' raw -o - - <<<"$entitlements")" ||
-  fail "the entitlement to load plugins is missing"
-[[ "$plugins" == true ]] || fail "the entitlement to load plugins is off"
+check_program "$bundle/Contents/MacOS/$(plist_value "$plist" CFBundleExecutable)" \
+  "$here/Quietbus.entitlements"
+check_program "$bundle/Contents/Helpers/$scanner" "$here/PluginScan.entitlements"
 echo "Verified $bundle"

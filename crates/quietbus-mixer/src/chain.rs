@@ -9,7 +9,8 @@ use quietbus_core::processor::BlockProcessor;
 use quietbus_dsp::{ChannelStrip, SharedSettings, StripSettings};
 use quietbus_plugins::LiveChain;
 
-use crate::meter::{Level, Metered};
+use crate::line::{Gate, StripLine};
+use crate::meter::Metered;
 use crate::noise::{NoiseAmounts, NoiseFactory, NoiseRequest, RoomProfile};
 use crate::plugins::StripPlugins;
 use crate::strip::{NoiseHealth, Strip, StripId};
@@ -28,7 +29,7 @@ pub(crate) struct Recipe {
     room: Option<SharedRoom>,
     shared: Arc<SharedSettings>,
     amounts: Arc<NoiseAmounts>,
-    level: Arc<Level>,
+    line: StripLine,
     health: NoiseHealth,
     plugins: Option<StripPlugins>,
 }
@@ -43,7 +44,7 @@ impl Recipe {
         room: Option<SharedRoom>,
     ) -> Self {
         // The meter must not show what the last stream left behind.
-        strip.level.set(0.0);
+        strip.line.meter.set(0.0);
         Self {
             id,
             settings: strip.config().noise,
@@ -51,7 +52,7 @@ impl Recipe {
             room,
             shared: Arc::clone(&strip.shared),
             amounts: Arc::clone(&strip.amounts),
-            level: Arc::clone(&strip.level),
+            line: strip.line.clone(),
             health: strip.health.clone(),
             plugins: strip.plugins.clone(),
         }
@@ -117,12 +118,11 @@ impl Recipe {
         processor: P,
         format: StreamFormat,
     ) -> Box<dyn BlockProcessor> {
-        Box::new(Metered::new(
-            processor,
-            Arc::clone(&self.level),
-            format.sample_rate,
-            format.channels,
-        ))
+        let (rate, channels) = (format.sample_rate, format.channels);
+        // Inside the meter, which then shows that a held strip is silent.
+        let gate = Gate::new(processor, self.line.clone(), rate, channels);
+        let level = Arc::clone(&self.line.meter);
+        Box::new(Metered::new(gate, level, rate, channels))
     }
 
     fn denoiser(

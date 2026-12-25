@@ -154,7 +154,9 @@ pub struct StreamFormat {
 pub struct StreamStats {
     /// Times audio was late or lost since the stream started.
     pub dropouts: u64,
-    /// Input-to-output delay including device buffers, in milliseconds.
+    /// Input-to-output delay including device buffers, in milliseconds. An app
+    /// strip leaves out the shared output, whose delay its [`AppBus`] reports:
+    /// add the two for what the user hears.
     pub latency_ms: f32,
 }
 
@@ -240,6 +242,9 @@ pub trait ActiveStream: Send {
 ///
 /// The master processor hears the sum, so a limiter there catches peaks that
 /// only appear when apps are added together.
+///
+/// Its own [`StreamStats::latency_ms`] is the delay all strips share: the master
+/// processor, the output's buffers and the output device.
 pub trait AppBus: ActiveStream {
     /// Adds an app. Dropping the returned stream removes it from the mix and,
     /// on macOS, lets the original be heard again.

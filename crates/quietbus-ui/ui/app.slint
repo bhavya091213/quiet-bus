@@ -88,6 +88,23 @@ component AdjustPanel inherits Rectangle {
     }
 }
 
+// Covers the desk until its switches show the truth.
+component StartingPanel inherits Rectangle {
+    background: Theme.desk;
+    TouchArea { }
+    VerticalLayout {
+        alignment: center;
+        spacing: 9px;
+        padding: 40px;
+        Label { text: "Starting"; font-size: 21px; font-weight: 600; horizontal-alignment: center; }
+        Label {
+            text: Desk.notice != "" ? Desk.notice : "Looking for your audio devices.";
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+}
+
 component AboutPanel inherits Rectangle {
     background: Theme.trough.with-alpha(0.85);
     // Keeps clicks away from the desk behind it.
@@ -142,12 +159,17 @@ export component MixerWindow inherits Window {
                         options: Desk.outputs;
                         picked(i) => { Desk.choose-output(i); }
                     }
-                    LampButton { text: "Mix apps"; solid: true; on: Desk.apps-on; pressed => { Desk.toggle-apps(); } }
+                    LampButton { text: "Mix apps"; solid: true; on: Desk.apps-on; armed: Desk.apps-armed; pressed => { Desk.toggle-apps(); } }
                 }
                 if Desk.apps-problem != "": HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
-                    Label { text: Desk.apps-problem; color: Theme.lamp; wrap: word-wrap; }
+                    spacing: 8px;
+                    Label { text: Desk.apps-problem; color: Theme.lamp; wrap: word-wrap; horizontal-stretch: 1; }
+                    if Desk.apps-can-retry: VerticalLayout {
+                        alignment: start;
+                        LampButton { text: "Try again"; hint: "Try mixing apps again"; is-switch: false; pressed => { Desk.retry-apps(); } }
+                    }
                 }
                 if Desk.apps.length == 0 && Desk.apps-problem == "": HorizontalLayout {
                     padding: 14px;
@@ -203,10 +225,11 @@ export component MixerWindow inherits Window {
         }
     }
     if Desk.adding: AddPanel { }
+    if !Desk.ready: StartingPanel { }
     if Desk.about-open: AboutPanel { }
 }
 
-// The way back to a closed window, and the only way to quit.
+// A way back to a closed window, and a way to quit.
 export component Tray inherits SystemTrayIcon {
     callback open();
     callback about();

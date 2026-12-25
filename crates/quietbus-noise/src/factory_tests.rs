@@ -310,6 +310,81 @@ fn an_unusable_saved_room_can_be_sampled_again() {
     assert_eq!(noise.problem(&StripId::Mic), None);
 }
 
+/// Works like [`Flip`] for a while. Then it only fails, or panics.
+struct Failing {
+    model: Flip,
+    hops_left: usize,
+    panics: bool,
+}
+
+impl FrameModel for Failing {
+    fn process(&mut self, input: &[f32; HOP], output: &mut [f32; HOP]) -> Result<(), ModelError> {
+        if self.hops_left == 0 {
+            assert!(!self.panics, "a test of a model that panics");
+            return Err("a test of a model that fails".into());
+        }
+        self.hops_left -= 1;
+        self.model.process(input, output)
+    }
+    fn delay_hops(&self) -> usize {
+        1
+    }
+    fn reset(&mut self) -> Result<(), ModelError> {
+        self.model.reset()
+    }
+}
+
+fn failing(hops_left: usize, panics: bool) -> NoiseRemoval {
+    let load = move |_, options| {
+        let model = Failing {
+            model: Flip([0.0; HOP]),
+            hops_left,
+            panics,
+        };
+        NeuralDenoiser::new(Box::new(move || Ok(Box::new(model))), options)
+    };
+    NoiseRemoval::with_loader(SLOW, Arc::new(load))
+}
+
+#[test]
+fn a_failing_model_leaves_the_room_profile_working() {
+    let noise = failing(300, false);
+    let mut denoiser = build(&noise, mic(true, NeuralModel::RnNoise));
+    wait_for("loading", || !noise.is_loading(&StripId::Mic));
+    noise.start_learning().unwrap();
+    let input = hiss(8);
+    let output = play(denoiser.as_mut(), &input);
+    assert!(noise.missed_blocks(&StripId::Mic) > 0);
+    let removed = power(&input) / power(&output[output.len() - RATE..]);
+    assert!(removed > 30.0, "only {removed} times quieter than raw");
+    assert_eq!(noise.problem(&StripId::Mic), None);
+}
+
+#[test]
+fn a_model_that_drops_out_does_not_click() {
+    let noise = failing(200, false);
+    let mut denoiser = build(&noise, mic(false, NeuralModel::RnNoise));
+    wait_for("loading", || !noise.is_loading(&StripId::Mic));
+    let output = play(denoiser.as_mut(), &tone(4));
+    assert!(noise.missed_blocks(&StripId::Mic) > 0);
+    let steps = output.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+    // The tone itself moves by 0.017 for every sample.
+    let largest = steps.fold(0.0, f32::max);
+    assert!(largest < 0.03, "jumped by {largest}");
+}
+
+#[test]
+fn a_model_that_ended_is_not_called_late() {
+    let noise = failing(100, true);
+    let mut denoiser = build(&noise, mic(false, NeuralModel::RnNoise));
+    wait_for("loading", || !noise.is_loading(&StripId::Mic));
+    assert_eq!(noise.problem(&StripId::Mic), None);
+    play(denoiser.as_mut(), &tone(2));
+    wait_for("the end", || noise.problem(&StripId::Mic).is_some());
+    let problem = noise.problem(&StripId::Mic).unwrap();
+    assert!(problem.contains("fault"), "{problem}");
+}
+
 #[test]
 fn blocks_too_long_for_the_model_are_explained() {
     let short = NoiseOptions {
@@ -324,8 +399,9 @@ fn blocks_too_long_for_the_model_are_explained() {
     let results = input
         .chunks(1_024)
         .map(|x| denoiser.process(x, &mut output[..x.len()]));
-    let failed = results.filter(Result::is_err);
-    assert!(failed.count() > 0);
+    // The strip's own sound goes on, so this is no failure of the whole block.
+    assert!(results.into_iter().all(|result| result.is_ok()));
+    assert!(noise.missed_blocks(&StripId::Mic) > 0);
     let problem = noise.problem(&StripId::Mic).unwrap();
     assert!(problem.contains("too long"), "{problem}");
 }

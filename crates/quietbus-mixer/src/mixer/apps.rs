@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use quietbus_core::platform::{AppAudioMethod, AppSource, DeviceId};
+use quietbus_core::platform::{ActiveStream, AppAudioMethod, AppSource, DeviceId, StreamState};
 
 use super::{App, Mixer};
 use crate::chain::{master_factory, Recipe};
@@ -105,7 +105,7 @@ impl Mixer {
         if self.bus.stream().is_none() {
             let output = self.config.output.clone();
             // An older settings file or a new driver can still name the cable.
-            if self.is_virtual_mic(&output) {
+            if self.feeds_virtual_mic(&output) {
                 return Err(Failure::lasting(OUTPUT_IS_MIC));
             }
             let bus = self.platform.open_app_bus(output, master_factory());
@@ -149,6 +149,12 @@ impl Mixer {
         // Trouble with the output is shown once, not on every strip.
         let is_wanted = self.config.apps_on && self.bus.problem().is_none();
         let runner = &app.strip.runner;
+        let state = runner.stream().map(ActiveStream::state);
+        // Sound from any app proves that capture is allowed.
+        let is_allowed = || self.apps.iter().any(|a| a.strip.line.was_heard());
+        if is_wanted && state == Some(StreamState::NoSignal) && is_allowed() {
+            return Condition::Silent;
+        }
         runner.condition(is_wanted, APPS_REFUSED, APP_SILENT)
     }
 }

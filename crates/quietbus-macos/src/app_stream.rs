@@ -182,7 +182,7 @@ impl Session {
         let seat = output.slots.add(strip)?;
         shared.enter(Phase::Open {
             monitor,
-            delay_ms: (capture_ms + processing_ms) as f32 + output.delay_ms,
+            delay_ms: strip_delay_ms(capture_ms, processing_ms),
             no_signal: !audible,
         });
         Ok(Self {
@@ -208,6 +208,12 @@ impl Session {
         self.gate.store(audible, Ordering::Relaxed);
         Ok(())
     }
+}
+
+/// The strip's own delay. The bus reports the output's share, which every strip
+/// has in common, so adding it here would count it twice.
+fn strip_delay_ms(capture_ms: f64, processing_ms: f64) -> f32 {
+    (capture_ms + processing_ms) as f32
 }
 
 fn ready(device: &TapDevice) -> Result<End, PlatformError> {
@@ -400,6 +406,11 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strips_delay_leaves_out_the_shared_output() {
+        assert_eq!(strip_delay_ms(2.0, 1.5), 3.5);
+    }
 
     #[test]
     fn a_missing_app_is_refused_before_anything_opens() {

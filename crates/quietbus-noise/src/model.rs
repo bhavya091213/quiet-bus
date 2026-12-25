@@ -28,6 +28,11 @@ pub(crate) struct ModelStage {
     /// Part of the output that comes from the model.
     share: f32,
     max_step: f32,
+    /// The newest output, to start from when the model drops out.
+    last: f32,
+    /// Step left by a drop-out, faded away by `step_gain` so it does not click.
+    step: f32,
+    step_gain: f32,
     max_block: usize,
 }
 
@@ -48,7 +53,8 @@ impl ModelStage {
         std::thread::Builder::new()
             .name("quietbus-model-load".into())
             .spawn(move || {
-                let problem = deliver(send, latency, || load(model, options)).err();
+                let load = || load(model, options);
+                let problem = deliver(send, latency, &loader_status, load).err();
                 loader_status.loaded(problem);
             })
             .map_err(|error| sentence(&NeuralError::Thread(error)))
@@ -62,6 +68,9 @@ impl ModelStage {
             position: 0,
             share: 0.0,
             max_step: 1.0 / (FADE_SECONDS * sample_rate as f32),
+            last: 0.0,
+            step: 0.0,
+            step_gain: 0.0,
             max_block,
         })
     }
@@ -70,21 +79,25 @@ impl ModelStage {
         self.dry.len()
     }
 
-    /// `amount` is the part of the model's result to use.
-    pub(crate) fn process(
-        &mut self,
-        input: &[f32],
-        output: &mut [f32],
-        amount: f32,
-    ) -> Result<(), DenoiseFailed> {
-        let result = self.run_model(input, output);
+    /// `amount` is the part of the model's result to use. A block the model
+    /// misses plays the input at the same delay, so whatever the room profile
+    /// removed stays removed. [`Status`] counts it.
+    pub(crate) fn process(&mut self, input: &[f32], output: &mut [f32], amount: f32) {
+        let has_failed = self.run_model(input, output).is_err();
         let is_heard = self.settling == 0 && self.status.is_everyone_ready();
         let target = if is_heard && amount.is_finite() {
             amount.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let needs_model = target > 0.0 || self.share > 0.0;
+        if has_failed && (target > 0.0 || self.share > 0.0) {
+            self.status.missed();
+        }
+        let mut has_dropped_out = has_failed && self.share > 0.0;
+        let target = if has_failed { 0.0 } else { target };
+        if has_failed {
+            self.share = 0.0;
+        }
         for (x, y) in input.iter().zip(output) {
             let mut dry = *x;
             if let Some(slot) = self.dry.get_mut(self.position) {
@@ -93,12 +106,13 @@ impl ModelStage {
             }
             let step = (target - self.share).clamp(-self.max_step, self.max_step);
             self.share += step;
-            *y = dry + self.share * (*y - dry);
-        }
-        if needs_model {
-            result
-        } else {
-            Ok(())
+            if std::mem::take(&mut has_dropped_out) {
+                self.step = self.last - dry;
+                self.step_gain = 1.0;
+            }
+            *y = dry + self.share * (*y - dry) + self.step_gain * self.step;
+            self.step_gain = (self.step_gain - self.max_step).max(0.0);
+            self.last = *y;
         }
     }
 
@@ -129,6 +143,8 @@ impl ModelStage {
     /// Real-time safe.
     pub(crate) fn reset(&mut self) {
         self.dry.fill(0.0);
+        self.last = 0.0;
+        self.step_gain = 0.0;
         if let Some(model) = &mut self.running {
             model.reset();
         }
@@ -139,6 +155,7 @@ impl ModelStage {
 fn deliver(
     mut send: Producer<Box<NeuralDenoiser>>,
     latency: usize,
+    status: &Status,
     load: impl FnOnce() -> Result<NeuralDenoiser, NeuralError>,
 ) -> Result<(), String> {
     if send.is_abandoned() {
@@ -150,6 +167,7 @@ fn deliver(
         // It would be out of step with the delay the strip was promised.
         return Err("The noise model does not fit this version of Quietbus.".into());
     }
+    status.watch(model.health());
     // There is always room: nothing else is ever sent.
     drop(send.push(Box::new(model)));
     Ok(())

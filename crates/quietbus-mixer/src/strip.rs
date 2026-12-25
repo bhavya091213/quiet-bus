@@ -7,7 +7,7 @@ use quietbus_core::platform::{ActiveStream, AppId};
 use quietbus_dsp::SharedSettings;
 
 use crate::config::StripConfig;
-use crate::meter::Level;
+use crate::line::StripLine;
 use crate::noise::{needs_restart, NoiseAmounts, NoiseFactory};
 use crate::plugins::StripPlugins;
 use crate::runner::Runner;
@@ -60,7 +60,7 @@ pub(crate) struct Strip {
     config: StripConfig,
     pub(crate) shared: Arc<SharedSettings>,
     pub(crate) amounts: Arc<NoiseAmounts>,
-    pub(crate) level: Arc<Level>,
+    pub(crate) line: StripLine,
     pub(crate) health: NoiseHealth,
     /// `None` when the host has no plugins.
     pub(crate) plugins: Option<StripPlugins>,
@@ -73,7 +73,7 @@ impl Strip {
             config,
             shared: Arc::new(SharedSettings::new(config.heard())),
             amounts: Arc::new(NoiseAmounts::new(&config.noise)),
-            level: Arc::default(),
+            line: StripLine::default(),
             health: NoiseHealth::default(),
             plugins,
             runner: Runner::default(),
@@ -99,7 +99,7 @@ impl Strip {
 
     /// The recent peak as a linear sample value. A stopped strip is silent.
     pub(crate) fn peak(&self) -> f32 {
-        self.runner.stream().map_or(0.0, |_| self.level.get())
+        self.runner.stream().map_or(0.0, |_| self.line.level())
     }
 
     pub(crate) fn snapshot(
@@ -112,6 +112,7 @@ impl Strip {
         let (noise_problem, noise_failures) = match stats {
             Some(_) => {
                 let (problem, failures) = self.health.read();
+                let failures = failures.saturating_add(factory.missed_blocks(id));
                 (problem.or_else(|| factory.problem(id)), failures)
             }
             None => (None, 0),
@@ -122,6 +123,7 @@ impl Strip {
             config: self.config,
             condition,
             level: self.peak(),
+            line: self.line.clone(),
             stats,
             noise_delay_frames: factory.latency_frames(self.config.noise.model),
             noise_problem,

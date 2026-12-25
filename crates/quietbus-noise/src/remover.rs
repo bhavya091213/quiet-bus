@@ -57,11 +57,13 @@ impl Remover {
         };
         let amount = self.amounts.model();
         let Some(room) = &mut self.room else {
-            return model.process(input, output, amount);
+            model.process(input, output, amount);
+            return Ok(());
         };
         let between = &mut self.between[..input.len()];
         let room_result = room.process(input, between);
-        model.process(between, output, amount).and(room_result)
+        model.process(between, output, amount);
+        room_result
     }
 }
 

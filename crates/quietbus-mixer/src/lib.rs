@@ -11,6 +11,7 @@
 
 mod chain;
 mod config;
+mod line;
 mod meter;
 mod mixer;
 mod noise;
@@ -22,6 +23,7 @@ mod strip;
 mod words;
 
 pub use config::{Config, MicInput, RoomSample, StripConfig};
+pub use line::{Hold, StripLine};
 pub use mixer::Mixer;
 pub use noise::{
     needs_restart, NoNoiseRemoval, NoiseAmounts, NoiseFactory, NoiseRequest, Preset, RoomProfile,
