@@ -313,3 +313,41 @@ fn replacing_a_live_chain_neither_allocates_nor_frees() {
         assert_eq!(ALLOCATIONS.with(Cell::get), before);
     }
 }
+
+/// Real VST3 plugins are exchanged while another thread plays them.
+#[test]
+fn a_playing_plugin_can_be_replaced_without_a_click() {
+    let mut rack = PluginRack::new();
+    let mut id = rack.push(effect("Gain"));
+    let (mut live, feed) = LiveChain::new(rack.prepare(STEREO).ok().unwrap());
+    let is_done = std::sync::atomic::AtomicBool::new(false);
+    let output = std::thread::scope(|scope| {
+        let player = scope.spawn(|| {
+            let mut output = Vec::new();
+            while !is_done.load(std::sync::atomic::Ordering::Acquire) {
+                let mut block = [0.25_f32; 256];
+                live.process(&mut block);
+                output.extend(block);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            output
+        });
+        for round in 0..20 {
+            let next = rack.push(effect("Gain"));
+            let gain = if round % 2 == 0 { 0.2 } else { 0.9 };
+            rack.plugin(next).unwrap().set_parameter(0, gain).unwrap();
+            rack.remove(id).unwrap();
+            id = next;
+            assert!(feed.offer(rack.prepare(STEREO).ok().unwrap()).is_ok());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        is_done.store(true, std::sync::atomic::Ordering::Release);
+        player.join().unwrap()
+    });
+    let left: Vec<f32> = output.iter().step_by(2).copied().collect();
+    let (low, high) = left
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(l, h), s| (l.min(*s), h.max(*s)));
+    assert!(high - low > 0.05, "the plugins were heard: {low} to {high}");
+    assert!(biggest_step(&left) < 0.01, "{}", biggest_step(&left));
+}
