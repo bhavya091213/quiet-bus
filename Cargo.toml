@@ -1,11 +1,12 @@
 [workspace]
-resolver = "2"
+# Version 3 also keeps locked dependencies within `rust-version`.
+resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/bhavya091213/quiet-bus"
 

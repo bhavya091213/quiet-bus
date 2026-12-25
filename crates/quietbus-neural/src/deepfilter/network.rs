@@ -31,6 +31,8 @@ pub(super) struct Prediction {
 /// Runs the trained network and keeps its memory between frames.
 pub(super) trait Network {
     fn run(&mut self, features: &Features, out: &mut Prediction) -> Result<(), ModelError>;
+    /// Treats every frame as speech in moderate noise, which needs all stages.
+    fn run_every_stage(&mut self);
     fn reset(&mut self) -> Result<(), ModelError>;
     fn compute(&self) -> ComputeTarget;
 }
@@ -48,6 +50,7 @@ pub(super) struct TractNetwork {
     encoder: Stage,
     gains: Stage,
     filter: Stage,
+    every_stage: bool,
 }
 
 impl TractNetwork {
@@ -79,6 +82,7 @@ impl TractNetwork {
                 &[("emb", emb()), ("c0", wide(DF_BINS))],
                 &["coefs"],
             )?,
+            every_stage: false,
         })
     }
 }
@@ -114,7 +118,11 @@ impl Network for TractNetwork {
         let [e0, e1, e2, e3, emb, c0, snr] = encoded.as_slice() else {
             return Err("the encoder has the wrong outputs".into());
         };
-        let snr = *snr.to_scalar::<f32>()?;
+        let snr = if self.every_stage {
+            GAINS_ONLY_DB
+        } else {
+            *snr.to_scalar::<f32>()?
+        };
         *out = Prediction::default();
         if snr < NOISE_ONLY_DB {
             out.gains = Some([0.0; BANDS]);
@@ -129,6 +137,10 @@ impl Network for TractNetwork {
             out.filter = Some(taps.map(|c| Complex32::new(c[0], c[1])).collect());
         }
         Ok(())
+    }
+
+    fn run_every_stage(&mut self) {
+        self.every_stage = true;
     }
 
     fn reset(&mut self) -> Result<(), ModelError> {

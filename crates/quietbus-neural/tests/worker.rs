@@ -4,11 +4,14 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::time::Duration;
+use std::sync::mpsc::{channel, Sender};
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 use quietbus_core::denoise::{Denoiser, NeuralModel};
 use quietbus_neural::{
-    build, FrameModel, ModelError, NeuralDenoiser, NeuralError, NeuralOptions, HOP,
+    build, FrameModel, ModelError, ModelLoader, NeuralDenoiser, NeuralError, NeuralOptions,
+    WorkerHook, HOP,
 };
 
 struct CountingAllocator;
@@ -197,4 +200,120 @@ fn refuses_what_it_cannot_do() {
     let broken = Box::new(|| Err("no weights".into()));
     let error = NeuralDenoiser::new(broken, NeuralOptions::default()).err();
     assert!(matches!(error, Some(NeuralError::Load(_))));
+}
+
+#[test]
+fn audio_is_intact_when_a_stopped_device_starts_again() {
+    let mut denoiser = echo(48_000, 0, 0);
+    let input = tone(48_000, 48_000);
+    let (mut output, mut good) = play(&mut denoiser, &input[..24_000]);
+    // Long enough for the worker to reach its longest sleep.
+    std::thread::sleep(Duration::from_millis(800));
+    let (rest, rest_good) = play(&mut denoiser, &input[24_000..]);
+    output.extend(rest);
+    good.extend(rest_good);
+    assert!(good.iter().all(|g| *g), "lost audio around the pause");
+    let worst = error(&input, &output, denoiser.latency_frames(), &good, 0);
+    assert!(worst < 0.002, "{worst}");
+}
+
+/// Reports the thread it is dropped on.
+struct Report(&'static str, Sender<(&'static str, ThreadId)>);
+
+impl Drop for Report {
+    fn drop(&mut self) {
+        let _ = self.1.send((self.0, std::thread::current().id()));
+    }
+}
+
+/// Panics on the third hop.
+struct Fragile {
+    calls: usize,
+    _report: Report,
+}
+
+impl FrameModel for Fragile {
+    fn process(&mut self, _: &[f32; HOP], output: &mut [f32; HOP]) -> Result<(), ModelError> {
+        self.calls += 1;
+        assert!(self.calls < 3, "asked to panic");
+        output.fill(0.0);
+        Ok(())
+    }
+    fn delay_hops(&self) -> usize {
+        0
+    }
+    fn reset(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+type Reports = std::sync::mpsc::Receiver<(&'static str, ThreadId)>;
+
+/// A model and a hook that both report when they are dropped, after the hook
+/// has reported its own thread.
+fn watched(loads: bool) -> (ModelLoader, NeuralOptions, Reports) {
+    let (sender, reports) = channel();
+    let for_model = sender.clone();
+    let load = move || -> Result<Box<dyn FrameModel>, ModelError> {
+        let _report = Report("model", for_model);
+        if !loads {
+            return Err("no weights".into());
+        }
+        Ok(Box::new(Fragile { calls: 0, _report }))
+    };
+    let hook: WorkerHook = Box::new(move || {
+        let _ = sender.send(("start", std::thread::current().id()));
+        Box::new(Report("guard", sender))
+    });
+    let options = NeuralOptions {
+        on_worker_start: Some(hook),
+        ..NeuralOptions::default()
+    };
+    (Box::new(load), options, reports)
+}
+
+/// Checks that the guard goes last, on the thread that made it.
+fn assert_cleaned_up(reports: &Reports) {
+    let next = || reports.recv_timeout(Duration::from_secs(20)).unwrap();
+    let (start, worker) = next();
+    assert_eq!(start, "start");
+    assert_ne!(worker, std::thread::current().id());
+    assert_eq!(next(), ("model", worker));
+    assert_eq!(next(), ("guard", worker));
+}
+
+#[test]
+fn the_worker_undoes_its_set_up_after_a_normal_end() {
+    let (load, options, reports) = watched(true);
+    let denoiser = NeuralDenoiser::new(load, options).unwrap();
+    let health = denoiser.health();
+    assert!(health.is_running());
+    drop(denoiser);
+    assert_cleaned_up(&reports);
+}
+
+#[test]
+fn the_worker_undoes_its_set_up_when_the_model_does_not_load() {
+    let (load, options, reports) = watched(false);
+    let error = NeuralDenoiser::new(load, options).err();
+    assert!(matches!(error, Some(NeuralError::Load(_))));
+    assert_cleaned_up(&reports);
+}
+
+#[test]
+fn a_panicking_model_cleans_up_and_shows_as_not_running() {
+    let (load, options, reports) = watched(true);
+    let mut denoiser = NeuralDenoiser::new(load, options).unwrap();
+    let health = denoiser.health();
+    assert!(health.is_running());
+    let mut output = [0.0; HOP];
+    for _ in 0..3 {
+        let _ = denoiser.process(&[0.1; HOP], &mut output);
+    }
+    assert_cleaned_up(&reports);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while health.is_running() {
+        assert!(Instant::now() < deadline, "still counts as running");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }

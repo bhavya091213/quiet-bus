@@ -4,13 +4,13 @@
 //! never shifts the audio after it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use quietbus_core::denoise::{ComputeTarget, DenoiseFailed};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::frame::{FrameModel, ModelLoader, HOP};
+use crate::frame::{FrameModel, ModelLoader, HOP, MODEL_RATE};
 use crate::{NeuralError, NeuralOptions};
 
 /// Hops each queue holds beyond the delay itself, to ride out a stall.
@@ -19,6 +19,36 @@ const SPARE_HOPS: usize = 8;
 /// worker sleeps through most of a hop and then checks this often.
 const POLL: Duration = Duration::from_micros(500);
 const FIRST_SLEEP: Duration = Duration::from_millis(6);
+/// Silence from the device, beyond its usual gap between blocks, that means it
+/// has stopped.
+const PATIENCE: Duration = Duration::from_millis(30);
+/// Longest sleep while the device is stopped. The spare hops outlast it, so a
+/// restart loses no audio, though the first results may come late.
+const LONGEST_SLEEP: Duration = Duration::from_millis(40);
+
+/// How long to sleep when the last hop came `waited` ago.
+fn rest(waited: Duration, idle_after: Duration) -> Duration {
+    match waited.checked_sub(idle_after) {
+        None => FIRST_SLEEP.saturating_sub(waited).max(POLL),
+        Some(idle) => (idle / 4).clamp(POLL, LONGEST_SLEEP),
+    }
+}
+
+/// Tells whether a denoiser's worker thread is still there.
+///
+/// Keep it on the control thread. The audio thread only sees failed blocks and
+/// cannot tell a late worker from one that ended because the model panicked.
+#[derive(Clone, Debug)]
+pub struct WorkerHealth(Weak<()>);
+
+impl WorkerHealth {
+    /// False once the thread has cleaned up and ended. If the denoiser is still
+    /// in use, build a new one: this one will never succeed again.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Hop {
@@ -50,6 +80,7 @@ pub(crate) struct Remote {
     slack: usize,
     latency: usize,
     stop: Arc<AtomicBool>,
+    health: WorkerHealth,
 }
 
 impl Remote {
@@ -65,12 +96,17 @@ impl Remote {
         let worker_stop = Arc::clone(&stop);
         let (report, loaded) = std::sync::mpsc::channel();
         let on_start = options.on_worker_start;
+        // The slack covers the longest usual gap between two blocks.
+        let idle_after = PATIENCE + Duration::from_secs(slack as u64) / MODEL_RATE;
+        let alive = Arc::new(());
+        let health = WorkerHealth(Arc::downgrade(&alive));
         std::thread::Builder::new()
             .name("quietbus-neural".into())
             .spawn(move || {
-                if let Some(hook) = on_start {
-                    hook();
-                }
+                // Locals drop in reverse order, on a panic too: first the model,
+                // then the hook's guard, then the sign of life.
+                let _alive = alive;
+                let _guard = on_start.map(|hook| hook());
                 let model = match load() {
                     Ok(model) => model,
                     Err(error) => return drop(report.send(Err(error))),
@@ -82,6 +118,7 @@ impl Remote {
                         input,
                         output,
                         stop: worker_stop,
+                        idle_after,
                     };
                     worker.run();
                 }
@@ -102,12 +139,17 @@ impl Remote {
             slack,
             latency,
             stop,
+            health,
         };
         Ok((remote, compute))
     }
 
     pub(crate) fn latency(&self) -> usize {
         self.latency
+    }
+
+    pub(crate) fn health(&self) -> WorkerHealth {
+        self.health.clone()
     }
 
     /// Real-time safe. Both slices have the same length.
@@ -179,6 +221,8 @@ struct Worker {
     input: Consumer<Hop>,
     output: Producer<Hop>,
     stop: Arc<AtomicBool>,
+    /// Time without a hop after which the device counts as stopped.
+    idle_after: Duration,
 }
 
 impl Worker {
@@ -187,8 +231,7 @@ impl Worker {
         let mut picked_up = Instant::now();
         while !self.stop.load(Ordering::Relaxed) {
             let Ok(hop) = self.input.pop() else {
-                let rest = FIRST_SLEEP.saturating_sub(picked_up.elapsed());
-                std::thread::sleep(rest.max(POLL));
+                std::thread::sleep(rest(picked_up.elapsed(), self.idle_after));
                 continue;
             };
             picked_up = Instant::now();
@@ -210,5 +253,32 @@ impl Worker {
             // If this is full, nobody is playing the results.
             let _ = self.output.push(clean);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polls_fast_between_hops_and_backs_off_when_the_device_stops() {
+        let idle_after = Duration::from_millis(40);
+        let ms = Duration::from_millis;
+        assert_eq!(rest(ms(0), idle_after), FIRST_SLEEP);
+        assert_eq!(rest(ms(39), idle_after), POLL);
+        // One idle second, if every sleep takes exactly as long as asked.
+        let (mut waited, mut wakes) = (idle_after, 0);
+        while waited < idle_after + ms(1_000) {
+            waited += rest(waited, idle_after);
+            wakes += 1;
+        }
+        assert!(wakes < 50, "{wakes} wake-ups in the first idle second");
+        assert_eq!(rest(waited, idle_after), LONGEST_SLEEP);
+    }
+
+    #[test]
+    fn the_queue_outlasts_the_longest_sleep() {
+        let spare = Duration::from_millis(10) * SPARE_HOPS as u32;
+        assert!(LONGEST_SLEEP < spare);
     }
 }

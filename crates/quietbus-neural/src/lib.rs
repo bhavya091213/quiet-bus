@@ -12,6 +12,7 @@ mod resample;
 mod rnnoise;
 mod worker;
 
+use std::any::Any;
 use std::fmt;
 
 use quietbus_core::denoise::{ComputeTarget, NeuralModel};
@@ -20,6 +21,13 @@ pub use deepfilter::DeepFilterNet3;
 pub use denoiser::NeuralDenoiser;
 pub use frame::{FrameModel, ModelError, ModelLoader, HOP, MODEL_RATE};
 pub use rnnoise::RnNoise;
+pub use worker::WorkerHealth;
+
+/// Set-up that a worker thread has to undo before it ends, in its `Drop`.
+pub type WorkerGuard = Box<dyn Any>;
+
+/// Prepares a worker thread, from that thread.
+pub type WorkerHook = Box<dyn FnOnce() -> WorkerGuard + Send>;
 
 /// How to run a model.
 pub struct NeuralOptions {
@@ -34,8 +42,11 @@ pub struct NeuralOptions {
     /// Where to run the model.
     pub compute: ComputeTarget,
     /// Runs first on the worker thread, so that a backend can raise its priority
-    /// or join the device's audio workgroup.
-    pub on_worker_start: Option<Box<dyn FnOnce() + Send>>,
+    /// or join the device's audio workgroup. The guard it returns is dropped on
+    /// the same thread, after the model, however the thread ends. Leave the
+    /// workgroup there: ending a thread that is still in one is undefined
+    /// behaviour.
+    pub on_worker_start: Option<WorkerHook>,
 }
 
 impl Default for NeuralOptions {

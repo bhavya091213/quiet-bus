@@ -76,3 +76,11 @@ jobs:
           else
             packaging/macos/build-pkg.sh
           fi
+
+  minimum-rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Keep in step with `rust-version` in Cargo.toml.
+      - run: rustup toolchain install 1.96 --profile minimal
+      - run: cargo +1.96 check --locked --workspace

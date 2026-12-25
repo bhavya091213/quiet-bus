@@ -3965,6 +3965,7 @@ dependencies = [
 name = "quietbus-neural"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "nnnoiseless",
  "quietbus-core",
  "realfft",
