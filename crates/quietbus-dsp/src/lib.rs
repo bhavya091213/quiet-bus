@@ -7,6 +7,8 @@
 mod biquad;
 mod compressor;
 mod deesser;
+mod envelope;
+mod fast_math;
 mod limiter;
 mod peak_window;
 mod ramp;
@@ -18,6 +20,10 @@ pub use strip::{ChannelStrip, StripError};
 
 /// Most channels a strip accepts (stereo).
 pub const MAX_CHANNELS: usize = 2;
+
+/// Most frames the effects handle at once. Small enough to stay in the fastest
+/// cache, large enough that per-block checks cost next to nothing per sample.
+pub(crate) const MAX_BLOCK: usize = 32;
 
 /// Far above any real signal, but low enough that no later stage can overflow.
 const MAX_INPUT: f32 = 64.0;
@@ -50,6 +56,7 @@ pub(crate) fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
 
+#[cfg(test)]
 pub(crate) fn gain_to_db(gain: f32) -> f32 {
     20.0 * gain.max(1.0e-9).log10()
 }

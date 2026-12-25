@@ -5,8 +5,10 @@
 //! loud vowels do not count as sibilance.
 
 use crate::biquad::{Biquad, Coefficients};
+use crate::envelope::{frame_peaks, Envelope};
+use crate::fast_math::{level_db, level_gain};
 use crate::ramp::Ramp;
-use crate::{approach, db_to_gain, gain_to_db, time_coefficient, MAX_CHANNELS};
+use crate::{time_coefficient, MAX_BLOCK};
 
 const ATTACK_MS: f32 = 0.5;
 const RELEASE_MS: f32 = 60.0;
@@ -20,9 +22,7 @@ pub(crate) struct DeEsser {
     mix: Ramp<1>,
     threshold_db: f32,
     max_reduction_db: f32,
-    attack: f32,
-    release: f32,
-    reduction_db: f32,
+    envelope: Envelope,
 }
 
 impl DeEsser {
@@ -34,9 +34,10 @@ impl DeEsser {
             mix: Ramp::new([0.0], sample_rate),
             threshold_db: 0.0,
             max_reduction_db: 0.0,
-            attack: time_coefficient(ATTACK_MS, sample_rate),
-            release: time_coefficient(RELEASE_MS, sample_rate),
-            reduction_db: 0.0,
+            envelope: Envelope::new(
+                time_coefficient(ATTACK_MS, sample_rate),
+                time_coefficient(RELEASE_MS, sample_rate),
+            ),
         }
     }
 
@@ -58,7 +59,7 @@ impl DeEsser {
             // What it heard before it was switched off no longer matters.
             self.low_pass.reset();
             self.detector.iter_mut().for_each(Biquad::reset);
-            self.reduction_db = 0.0;
+            self.envelope.reset();
         }
         self.mix.set([if on { 1.0 } else { 0.0 }]);
     }
@@ -71,36 +72,49 @@ impl DeEsser {
         !self.mix.is_moving() && self.mix.now()[0] == 0.0
     }
 
+    #[cfg(test)]
+    fn process_frame<const C: usize>(&mut self, frame: &mut [f32; C]) {
+        self.process(std::slice::from_mut(frame));
+    }
+
+    /// Handles up to `MAX_BLOCK` frames in place.
     #[inline]
-    pub(crate) fn process_frame(&mut self, frame: &mut [f32]) {
+    pub(crate) fn process<const C: usize>(&mut self, block: &mut [[f32; C]]) {
         if self.is_bypassed() {
             return;
         }
-        self.mix.tick();
-        self.low_pass.advance();
-        self.detector.iter_mut().for_each(Biquad::advance);
-        let mut low = [0.0_f32; MAX_CHANNELS];
-        let mut peak = 0.0_f32;
-        for (channel, sample) in frame.iter().enumerate() {
-            low[channel] = self.low_pass.tick(channel, *sample);
-            let sibilance = self
-                .detector
-                .iter_mut()
-                .fold(*sample, |s, filter| filter.tick(channel, s));
-            peak = peak.max(sibilance.abs());
+        let frames = block.len().min(MAX_BLOCK);
+        let mut low = [[0.0; C]; MAX_BLOCK];
+        low[..frames].copy_from_slice(&block[..frames]);
+        let mut sibilance = low;
+        self.low_pass.process(&mut low[..frames]);
+        for filter in &mut self.detector {
+            filter.process(&mut sibilance[..frames]);
         }
-        let over = (gain_to_db(peak) - self.threshold_db).max(0.0);
-        let target = (over * SLOPE).min(self.max_reduction_db);
-        let coefficient = if target > self.reduction_db {
-            self.attack
+        // Peaks become wanted reductions, then smoothed ones, then gains.
+        let mut work = frame_peaks(&sibilance[..frames]);
+        for value in &mut work {
+            let over = (level_db(*value) - self.threshold_db).max(0.0);
+            *value = (over * SLOPE).min(self.max_reduction_db);
+        }
+        let active = self.envelope.follow(&mut work[..frames]);
+        if self.mix.is_moving() {
+            for value in &mut work[..frames] {
+                self.mix.tick();
+                *value = 1.0 + self.mix.now()[0] * (level_gain(-*value) - 1.0);
+            }
+        } else if active {
+            for value in &mut work {
+                *value = level_gain(-*value);
+            }
         } else {
-            self.release
-        };
-        self.reduction_db = approach(self.reduction_db, target, coefficient);
-        let gain = 1.0 + self.mix.now()[0] * (db_to_gain(-self.reduction_db) - 1.0);
-        for (channel, sample) in frame.iter_mut().enumerate() {
-            // The bands sum back to the input exactly when there is no reduction.
-            *sample = low[channel] + (*sample - low[channel]) * gain;
+            // Without reduction the bands sum back to the input.
+            return;
+        }
+        for ((frame, low), gain) in block.iter_mut().zip(&low).zip(work) {
+            for (sample, low) in frame.iter_mut().zip(low) {
+                *sample = low + (*sample - low) * gain;
+            }
         }
     }
 }
@@ -108,6 +122,7 @@ impl DeEsser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gain_to_db;
     use std::f32::consts::PI;
 
     fn change_db(freq: f32) -> f32 {

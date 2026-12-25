@@ -1,7 +1,9 @@
 //! Feed-forward soft-knee compressor with linked channels.
 
+use crate::envelope::{frame_peaks, Envelope};
+use crate::fast_math::{level_db, level_gain};
 use crate::ramp::Ramp;
-use crate::{approach, db_to_gain, gain_to_db, time_coefficient};
+use crate::{db_to_gain, time_coefficient, MAX_BLOCK};
 
 const KNEE_DB: f32 = 6.0;
 
@@ -10,11 +12,9 @@ pub(crate) struct Compressor {
     sample_rate: f32,
     threshold_db: f32,
     slope: f32,
-    attack: f32,
-    release: f32,
     /// Make-up gain, then how much of the effect is mixed in.
     makeup_and_mix: Ramp<2>,
-    reduction_db: f32,
+    envelope: Envelope,
 }
 
 impl Compressor {
@@ -23,10 +23,8 @@ impl Compressor {
             sample_rate,
             threshold_db: 0.0,
             slope: 0.0,
-            attack: 0.0,
-            release: 0.0,
             makeup_and_mix: Ramp::new([1.0, 0.0], sample_rate),
-            reduction_db: 0.0,
+            envelope: Envelope::new(0.0, 0.0),
         }
     }
 
@@ -41,14 +39,14 @@ impl Compressor {
     ) {
         self.threshold_db = threshold_db;
         self.slope = 1.0 - 1.0 / ratio.max(1.0);
-        self.attack = time_coefficient(attack_ms, self.sample_rate);
-        self.release = time_coefficient(release_ms, self.sample_rate);
+        self.envelope.attack = time_coefficient(attack_ms, self.sample_rate);
+        self.envelope.release = time_coefficient(release_ms, self.sample_rate);
         let was_off = self.is_bypassed();
         self.makeup_and_mix
             .set([db_to_gain(makeup_db), if on { 1.0 } else { 0.0 }]);
         if was_off {
             // What it heard before it was switched off no longer matters.
-            self.reduction_db = 0.0;
+            self.envelope.reset();
         }
     }
 
@@ -60,43 +58,61 @@ impl Compressor {
         !self.makeup_and_mix.is_moving() && self.makeup_and_mix.now()[1] == 0.0
     }
 
+    #[cfg(test)]
+    fn process_frame<const C: usize>(&mut self, frame: &mut [f32; C]) {
+        self.process(std::slice::from_mut(frame));
+    }
+
+    /// Handles up to `MAX_BLOCK` frames in place.
     #[inline]
-    pub(crate) fn process_frame(&mut self, frame: &mut [f32]) {
+    pub(crate) fn process<const C: usize>(&mut self, block: &mut [[f32; C]]) {
         if self.is_bypassed() {
             return;
         }
-        let peak = frame.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
-        let target = self.target_reduction(gain_to_db(peak));
-        let coefficient = if target > self.reduction_db {
-            self.attack
+        // Peaks become wanted reductions, then smoothed ones, then gains.
+        let mut work = frame_peaks(block);
+        for value in &mut work {
+            *value = self.target_reduction(level_db(*value));
+        }
+        let frames = block.len().min(MAX_BLOCK);
+        let active = self.envelope.follow(&mut work[..frames]);
+        if self.makeup_and_mix.is_moving() {
+            for value in &mut work[..frames] {
+                self.makeup_and_mix.tick();
+                let [makeup, mix] = *self.makeup_and_mix.now();
+                *value = 1.0 + mix * (makeup * level_gain(-*value) - 1.0);
+            }
         } else {
-            self.release
-        };
-        self.reduction_db = approach(self.reduction_db, target, coefficient);
-        self.makeup_and_mix.tick();
-        let [makeup, mix] = *self.makeup_and_mix.now();
-        let gain = 1.0 + mix * (makeup * db_to_gain(-self.reduction_db) - 1.0);
-        for sample in frame {
-            *sample *= gain;
+            let [makeup, mix] = *self.makeup_and_mix.now();
+            if !active && makeup == 1.0 {
+                return;
+            }
+            for value in &mut work {
+                *value = 1.0 + mix * (makeup * level_gain(-*value) - 1.0);
+            }
+        }
+        for (frame, gain) in block.iter_mut().zip(work) {
+            for sample in frame {
+                *sample *= gain;
+            }
         }
     }
 
-    /// Positive dB of reduction wanted for an input level.
+    /// Positive dB of reduction wanted for an input level. Written without
+    /// branches, so several levels can be worked out at once.
+    #[inline(always)]
     fn target_reduction(&self, level_db: f32) -> f32 {
         let over = level_db - self.threshold_db;
-        if over <= -KNEE_DB / 2.0 {
-            0.0
-        } else if over < KNEE_DB / 2.0 {
-            self.slope * (over + KNEE_DB / 2.0).powi(2) / (2.0 * KNEE_DB)
-        } else {
-            self.slope * over
-        }
+        let in_knee = (over + KNEE_DB / 2.0).clamp(0.0, KNEE_DB);
+        let above_knee = (over - KNEE_DB / 2.0).max(0.0);
+        self.slope * (in_knee * in_knee / (2.0 * KNEE_DB) + above_knee)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gain_to_db;
 
     fn settled_gain_db(input_db: f32) -> f32 {
         let mut compressor = Compressor::new(48_000.0);
