@@ -1,3 +1,9 @@
 This installs Quietbus in your Applications folder, and a virtual microphone called Quietbus Mic that you can select in Zoom, Discord or a game.
 
 Installing the microphone restarts the Mac's audio system. All sound stops for a moment, so leave any call before you continue.
+
+To remove the microphone later, do this before you move Quietbus to the Trash: open Terminal, paste the next line and press Return.
+
+bash /Applications/Quietbus.app/Contents/Resources/uninstall-mic/uninstall.sh
+
+It asks for your password and stops all sound for a moment.

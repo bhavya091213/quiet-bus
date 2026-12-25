@@ -4,6 +4,10 @@ Quietbus itself is MIT. The parts below keep their own terms. The macOS driver i
 a separate file with its own notices, which are built into it:
 [drivers/macos/THIRD_PARTY.md](drivers/macos/THIRD_PARTY.md).
 
+Quietbus.app carries this file in `Contents/Resources`, with the font's licence
+as `OFL.txt` and the licences of all Rust code as `RUST-CRATES.txt` and
+`RUST-STANDARD-LIBRARY.html`.
+
 ## DeepFilterNet3 (weights and ported code)
 
 - Source: <https://github.com/Rikorose/DeepFilterNet>, commit
@@ -112,4 +116,5 @@ font files are unmodified, from the
 
 Everything else comes from crates.io under permissive licences (MIT, Apache-2.0,
 BSD, Zlib, ISC, BSL-1.0, Unicode-3.0, Unlicense). A release must ship their
-licence texts too; `cargo about` can collect them.
+licence texts too. `packaging/macos/crate-licences.py` collects them for the Mac
+app.

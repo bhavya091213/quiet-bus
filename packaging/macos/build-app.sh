@@ -8,8 +8,6 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-# Opens plugin files in a process of its own.
-readonly scanner="quietbus-plugin-scan"
 identity="${QUIETBUS_SIGN_IDENTITY:--}"
 notarise=no
 if notary_requested; then
@@ -37,6 +35,17 @@ build_binary() {
     --locked --release --target "$rust_target" -p quietbus-plugins --bin "$scanner"
 }
 
+# Puts the licences of everything inside the app into $1.
+add_notices() {
+  local rust_notice
+  rust_notice="$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+  [[ -f "$rust_notice" ]] ||
+    fail "no $rust_notice. Install Rust with rustup, which includes it"
+  cp "$repo/LICENSE" "$repo/THIRD_PARTY.md" "$repo/crates/quietbus-ui/ui/fonts/OFL.txt" "$1/"
+  cp "$rust_notice" "$1/RUST-STANDARD-LIBRARY.html"
+  "$here/crate-licences.py" "$1/RUST-CRATES.txt" "$binary" quietbus-plugins
+}
+
 assemble() {
   local bundle="$1" version="$2"
   local contents="$bundle/Contents"
@@ -46,7 +55,12 @@ assemble() {
   mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources"
   cp "$target_dir/$rust_target/release/$binary" "$contents/MacOS/$binary"
   cp "$target_dir/$rust_target/release/$scanner" "$contents/Helpers/$scanner"
-  cp "$here/icon/Quietbus.icns" "$repo/LICENSE" "$contents/Resources/"
+  cp "$here/icon/Quietbus.icns" "$contents/Resources/"
+  add_notices "$contents/Resources"
+  # Lets people who used the installer remove the driver again.
+  mkdir "$contents/Resources/uninstall-mic"
+  cp "$repo/drivers/macos/scripts/uninstall.sh" "$repo/drivers/macos/scripts/common.sh" \
+    "$contents/Resources/uninstall-mic/"
   cp "$here/Info.plist" "$contents/Info.plist"
   plutil -replace CFBundleExecutable -string "$binary" "$contents/Info.plist"
   plutil -replace CFBundleShortVersionString -string "$number" "$contents/Info.plist"
