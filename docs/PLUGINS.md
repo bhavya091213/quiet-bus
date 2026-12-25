@@ -75,7 +75,30 @@ Only the scanner may load libraries from other developers
 once it hosts plugins; the README explains the cost. Add it in that change, not
 before.
 
-## Plugins on mixer strips: design, not built yet
+## Plugins on mixer strips: partly built
+
+| Part | State |
+|---|---|
+| `PluginLibrary`, with `InstalledPlugins` as the real one | Built |
+| Saved lists: `mic_plugins` and `app_plugins` in the settings file | Built |
+| `PluginBoard`, one `StripPlugins` mailbox per strip, `Mixer::with_plugins` | Built |
+| A `LiveChain` before the `ChannelStrip` of every mic and app stream | Built |
+| The main-thread desk, crash marker and loop guard | Not built |
+| Restarting a strip when `StripPlugins::needs_restart` | Not built: the chain waits for the next stream |
+
+The limiter sits after the plugins, so a loud plugin is held at its ceiling. If
+the user switches the limiter off, nothing holds a plugin back.
+
+Dropping a `LiveChain` takes a short lock. Checked by reading, not by running:
+
+| Backend | Where a processor is dropped |
+|---|---|
+| macOS mic | By the owner of the stream, after the device callback was removed |
+| macOS app | By the owner of the stream, after the audio thread gave up the slot |
+| Windows app | On a control thread: the audio thread hands it back through a queue |
+| Windows mic | **On the playing thread**, after its last block. No sound is left to disturb, but `mic.rs` should lend the source to that thread and drop it after the join |
+
+### The design
 
 `Mixer` runs on its own thread and plugins must stay on the main thread, so the
 work is split. No plugin object ever crosses.
@@ -103,8 +126,8 @@ wait until requests stop for half a second, then double the wait after every
 restart. After the sixth, stop following and say so. A calm minute or any change
 by the user to that strip starts afresh.
 
-A saved entry holds file, class, name, vendor, bypass and state. An entry that
-cannot be found, loaded, restored or prepared stays in the list with the reason
+A saved entry holds file, class, name, vendor, version, bypass and state. An entry that
+cannot be found, loaded, restored or prepared will stay in the list with the reason
 and its old state. Before loading a saved plugin the desk writes a marker, so
 one that crashes Quietbus is not loaded again at the next start without asking.
 
