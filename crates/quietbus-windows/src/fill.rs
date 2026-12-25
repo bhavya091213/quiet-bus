@@ -3,13 +3,29 @@
 
 /// How long the output must do well before less audio waits in it.
 const CALM_SECONDS: u32 = 30;
+/// Wakes that play silence first. A Focusrite USB interface takes two blocks at
+/// once when it starts, wakes up to 24 ms later, and is regular from the third
+/// wake on.
+const WARM_UP_WAKES: u32 = 5;
 /// Checks in a row, one per `DEVICE_CHECK_MS`, that find an output stuck before
 /// it is opened again. That is about one second.
 const STUCK_CHECKS: u32 = 5;
 
+/// What to do at one wake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Refill {
+    /// Frames to write now.
+    pub(crate) frames: u32,
+    /// Write silence, and leave the source alone.
+    pub(crate) is_warm_up: bool,
+    /// The buffer had run empty, so the listener heard a gap.
+    pub(crate) ran_empty: bool,
+}
+
 /// Decides how much audio waits in the render buffer.
 ///
-/// It starts with one period plus a small guard. The engine takes one period per
+/// The first wakes keep the buffer full of silence, because a device may start
+/// unevenly. After that, one period plus a small guard waits. The engine takes one period per
 /// wake, so the guard is still there each time. An empty buffer means a wake was
 /// missed and the listener heard a gap, so the guard grows. It shrinks again, one
 /// small step at a time, once it was larger than needed for a while. So one stall
@@ -27,6 +43,8 @@ pub(crate) struct RenderFill {
     played: u32,
     /// The least audio that any wake found since the last judgement.
     lowest: u32,
+    /// Wakes left that play silence.
+    warm_up: u32,
 }
 
 impl RenderFill {
@@ -42,16 +60,29 @@ impl RenderFill {
             calm: sample_rate.saturating_mul(CALM_SECONDS),
             played: 0,
             lowest: u32::MAX,
+            warm_up: WARM_UP_WAKES,
         }
     }
 
-    /// Frames that wait after each write.
+    /// Frames of silence to write before the device starts.
+    pub(crate) fn before_start(&self) -> u32 {
+        self.capacity
+    }
+
+    /// Frames that wait after each write, once warmed up.
     pub(crate) fn level(&self) -> u32 {
         self.level
     }
 
-    /// Frames to write now, and whether the buffer had run empty.
-    pub(crate) fn on_wake(&mut self, waiting: u32) -> (u32, bool) {
+    pub(crate) fn on_wake(&mut self, waiting: u32) -> Refill {
+        if self.warm_up > 0 {
+            self.warm_up -= 1;
+            return Refill {
+                frames: self.capacity.saturating_sub(waiting),
+                is_warm_up: true,
+                ran_empty: false,
+            };
+        }
         let ran_empty = waiting == 0;
         self.lowest = self.lowest.min(waiting);
         if ran_empty {
@@ -66,7 +97,11 @@ impl RenderFill {
         }
         let frames = self.level.saturating_sub(waiting);
         self.played = self.played.saturating_add(frames);
-        (frames, ran_empty)
+        Refill {
+            frames,
+            is_warm_up: false,
+            ran_empty,
+        }
     }
 
     fn judge_again(&mut self) {
@@ -122,23 +157,56 @@ impl StallWatch {
 mod tests {
     use super::*;
 
+    /// An output that has started, and so plays the source.
+    fn warmed_up(period: u32, capacity: u32) -> RenderFill {
+        let mut fill = RenderFill::new(period, capacity, 48_000);
+        for _ in 0..WARM_UP_WAKES {
+            assert!(fill.on_wake(capacity).is_warm_up);
+        }
+        fill
+    }
+
+    const fn plays(frames: u32, ran_empty: bool) -> Refill {
+        Refill {
+            frames,
+            is_warm_up: false,
+            ran_empty,
+        }
+    }
+
+    /// Measured on a Focusrite USB interface: two blocks at once, twice.
+    #[test]
+    fn an_uneven_start_leaves_no_gap_and_no_lasting_delay() {
+        let mut fill = RenderFill::new(480, 1_056, 48_000);
+        let mut queued = fill.before_start();
+        for taken in [960, 960, 480, 480, 480, 480, 480, 480] {
+            assert!(queued >= taken, "{queued} frames wait, {taken} are taken");
+            queued -= taken;
+            let refill = fill.on_wake(queued);
+            assert!(!refill.ran_empty);
+            queued += refill.frames;
+        }
+        assert_eq!(queued, 600);
+        assert_eq!(fill.level(), 600);
+    }
+
     #[test]
     fn steady_wakes_write_one_period_and_keep_the_guard() {
-        let mut fill = RenderFill::new(128, 1_056, 48_000);
+        let mut fill = warmed_up(128, 1_056);
         assert_eq!(fill.level(), 160);
         for _ in 0..100 {
-            assert_eq!(fill.on_wake(32), (128, false));
+            assert_eq!(fill.on_wake(32), plays(128, false));
         }
-        assert_eq!(fill.on_wake(160), (0, false));
-        assert_eq!(fill.on_wake(400), (0, false));
+        assert_eq!(fill.on_wake(160), plays(0, false));
+        assert_eq!(fill.on_wake(400), plays(0, false));
     }
 
     #[test]
     fn missed_wakes_grow_the_guard_up_to_the_buffer() {
-        let mut fill = RenderFill::new(128, 256, 48_000);
-        assert_eq!(fill.on_wake(0), (224, true));
-        assert_eq!(fill.on_wake(0), (256, true));
-        assert_eq!(fill.on_wake(0), (256, true));
+        let mut fill = warmed_up(128, 256);
+        assert_eq!(fill.on_wake(0), plays(224, true));
+        assert_eq!(fill.on_wake(0), plays(256, true));
+        assert_eq!(fill.on_wake(0), plays(256, true));
         assert_eq!(RenderFill::new(480, 480, 48_000).level(), 480);
     }
 
@@ -151,8 +219,8 @@ mod tests {
 
     #[test]
     fn one_long_stall_raises_the_delay_only_for_a_while() {
-        let mut fill = RenderFill::new(128, 1_056, 48_000);
-        assert_eq!(fill.on_wake(0), (224, true));
+        let mut fill = warmed_up(128, 1_056);
+        assert_eq!(fill.on_wake(0), plays(224, true));
         play(&mut fill, 29, 0);
         assert_eq!(fill.level(), 224);
         play(&mut fill, 2, 0);
@@ -165,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_guard_that_late_wakes_use_is_kept() {
-        let mut fill = RenderFill::new(128, 1_056, 48_000);
+        let mut fill = warmed_up(128, 1_056);
         fill.on_wake(0);
         play(&mut fill, 300, 70);
         assert_eq!(fill.level(), 224);
