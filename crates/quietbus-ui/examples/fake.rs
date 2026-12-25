@@ -21,6 +21,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let options = StartOptions {
         mixing: true,
         hidden: has("hidden"),
+        ..StartOptions::default()
     };
     let make = || Mixer::new(Box::new(platform), Arc::new(FakeNoise::default()), None);
     quietbus_ui::run(make, options)
