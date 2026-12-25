@@ -21,6 +21,20 @@ const HEALTHY_RUN: Duration = Duration::from_secs(2);
 const MAX_ATTEMPTS: u32 = 24;
 const FIRST_PAUSE_MS: u32 = 100;
 const LONGEST_PAUSE_MS: u32 = 400;
+/// How long opening the captures of one app may take altogether.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+/// How long one app's failed attempts may take in total, without the pauses. It
+/// is a little less than two attempts that use up [`PATIENCE`].
+const MAX_OPENING: Duration = Duration::from_secs(9);
+/// Pauses before trying again to watch a device or session that refused. After
+/// the last one only a new event helps, so that an idle PC is left alone.
+const WATCH_PAUSES: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(32),
+];
 /// Checks in a row, one per `DEVICE_CHECK_MS`, without a packet before a
 /// microphone is opened again. That is about two seconds.
 const QUIET_CHECKS: u32 = 10;
@@ -154,13 +168,14 @@ impl PacketWatch {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Retries {
     failures: u32,
+    opening: Duration,
 }
 
 impl Retries {
     /// Call when a stream that lasted `ran` has failed.
     pub(crate) fn again(&mut self, error: &PlatformError, ran: Duration) -> bool {
         if ran >= HEALTHY_RUN {
-            self.failures = 0;
+            *self = Self::default();
         }
         self.failures += 1;
         let may_pass = matches!(
@@ -168,6 +183,20 @@ impl Retries {
             PlatformError::DeviceNotFound(_) | PlatformError::Os(_)
         );
         may_pass && self.failures <= MAX_ATTEMPTS
+    }
+
+    /// Like [`Self::again`], but also gives up when the attempts are slow.
+    /// `attempt` is how long this one took. One may include hours of sleep, so
+    /// it counts for no more than [`PATIENCE`].
+    pub(crate) fn again_after(
+        &mut self,
+        error: &PlatformError,
+        ran: Duration,
+        attempt: Duration,
+    ) -> bool {
+        let again = self.again(error, ran);
+        self.opening += attempt.min(PATIENCE);
+        again && self.opening < MAX_OPENING
     }
 
     /// How long to wait before the next attempt. Short at first, because a
@@ -199,6 +228,47 @@ impl Uptime {
             attempt.saturating_duration_since(since)
         })
     }
+}
+
+/// Decides when to try again to watch what refused to be watched.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WatchRetries {
+    tries: usize,
+}
+
+impl WatchRetries {
+    /// Something happened, so trying has a new chance.
+    pub(crate) fn event(&mut self) {
+        self.tries = 0;
+    }
+
+    /// How long to wait for an event before the next try. `None` means to wait
+    /// for an event only.
+    pub(crate) fn pause(&mut self, is_all_watched: bool) -> Option<Duration> {
+        if is_all_watched {
+            return None;
+        }
+        let pause = WATCH_PAUSES.get(self.tries).copied()?;
+        self.tries += 1;
+        Some(pause)
+    }
+}
+
+/// Watches each item. One that refuses stays in `unwatched` for the next try, as
+/// long as it is alive.
+pub(crate) fn watch_each<T, W>(
+    unwatched: &mut Vec<T>,
+    is_alive: impl Fn(&T) -> bool,
+    watch: impl Fn(&T) -> Option<W>,
+) -> Vec<W> {
+    let mut watched = Vec::new();
+    unwatched.retain(|item| {
+        let new = watch(item);
+        let has_failed = new.is_none();
+        watched.extend(new);
+        has_failed && is_alive(item)
+    });
+    watched
 }
 
 #[cfg(test)]
@@ -432,6 +502,69 @@ mod tests {
         uptime.works(after(9));
         assert_eq!(uptime.failed(after(10)), Duration::from_secs(5));
         assert_eq!(uptime.failed(after(15)), Duration::ZERO);
+    }
+
+    /// Fails until it gives up. Returns the attempts and the time they took with
+    /// a strip's pauses.
+    fn attempts_of(attempt: Duration) -> (u32, Duration) {
+        let error = PlatformError::Os("Windows did not answer".into());
+        let mut retries = Retries::default();
+        let (mut attempts, mut total) = (1, attempt);
+        while retries.again_after(&error, Duration::ZERO, attempt) {
+            attempts += 1;
+            total += Duration::from_millis(250) + attempt;
+        }
+        (attempts, total)
+    }
+
+    #[test]
+    fn captures_that_never_answer_give_up_after_about_10_seconds() {
+        // A wait may end a moment early.
+        let (attempts, total) = attempts_of(PATIENCE - Duration::from_millis(2));
+        assert_eq!(attempts, 2);
+        assert!(total < Duration::from_secs(11), "{total:?}");
+    }
+
+    #[test]
+    fn quick_failures_keep_every_attempt() {
+        let (attempts, _) = attempts_of(Duration::from_millis(300));
+        assert_eq!(attempts, MAX_ATTEMPTS + 1);
+    }
+
+    #[test]
+    fn sleep_or_a_healthy_run_does_not_use_up_the_time() {
+        let error = PlatformError::Os("Windows did not answer".into());
+        let mut retries = Retries::default();
+        let hours = Duration::from_secs(8 * 3_600);
+        assert!(retries.again_after(&error, Duration::ZERO, hours));
+        assert!(retries.again_after(&error, HEALTHY_RUN, PATIENCE));
+        assert!(!retries.again_after(&error, Duration::ZERO, PATIENCE));
+    }
+
+    #[test]
+    fn a_device_that_always_refuses_is_left_alone_until_an_event() {
+        let mut retries = WatchRetries::default();
+        for _ in 0..2 {
+            let pauses: Vec<_> = std::iter::from_fn(|| retries.pause(false)).collect();
+            assert_eq!(pauses, WATCH_PAUSES);
+            assert_eq!(retries.pause(false), None);
+            retries.event();
+        }
+        assert_eq!(retries.pause(true), None);
+        assert_eq!(retries.pause(false), Some(WATCH_PAUSES[0]));
+    }
+
+    #[test]
+    fn what_refuses_is_tried_again_while_it_is_alive() {
+        let mut unwatched = vec!["works", "refuses", "dead"];
+        let is_alive = |item: &&str| *item != "dead";
+        let first = watch_each(&mut unwatched, is_alive, |item| {
+            (*item == "works").then_some(*item)
+        });
+        assert_eq!((first, &unwatched), (vec!["works"], &vec!["refuses"]));
+        let second = watch_each(&mut unwatched, is_alive, |item| Some(*item));
+        assert_eq!(second, ["refuses"]);
+        assert!(unwatched.is_empty());
     }
 
     #[test]

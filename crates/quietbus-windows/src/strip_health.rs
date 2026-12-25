@@ -3,13 +3,51 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use quietbus_core::platform::{PlatformError, StreamState, StreamStats};
+use quietbus_core::platform::{AppId, AudioApp, PlatformError, StreamState, StreamStats};
 
 use crate::health::Health;
 
 /// Looks in a row that must find a playing app silent before it is reported. An
 /// app may start its stream a moment before its sound.
 const SILENT_LOOKS: u32 = 8;
+/// The most looks to leave out between two questions that Windows did not answer.
+const MAX_SKIPPED_LOOKS: u32 = 31;
+
+/// Whether `app` is listed as playing. An app that is missing from an incomplete
+/// list may still play, which is `None`.
+pub(crate) fn says_it_plays(apps: &[AudioApp], app: &AppId, is_complete: bool) -> Option<bool> {
+    let plays = apps
+        .iter()
+        .any(|found| found.id == *app && found.is_playing);
+    (plays || is_complete).then_some(plays)
+}
+
+/// Remembers whether the app says that it plays, because asking is slow. Without
+/// an answer it asks again, but less and less often.
+#[derive(Debug, Default)]
+pub(crate) struct PlayingAnswer {
+    answer: Option<bool>,
+    /// Looks to leave out before asking again, and how many were chosen last.
+    skip: u32,
+    skipped: u32,
+}
+
+impl PlayingAnswer {
+    /// Call it once per look.
+    pub(crate) fn get(&mut self, ask: impl FnOnce() -> Option<bool>) -> Option<bool> {
+        if self.answer.is_some() {
+            return self.answer;
+        }
+        if self.skip > 0 {
+            self.skip -= 1;
+            return None;
+        }
+        self.answer = ask();
+        self.skip = self.skipped;
+        self.skipped = (self.skipped * 2 + 1).min(MAX_SKIPPED_LOOKS);
+        self.answer
+    }
+}
 
 #[derive(Default)]
 struct View {
@@ -150,5 +188,43 @@ mod tests {
         strip.end(PlatformError::Os("later".into()));
         let expected = StreamState::Ended(PlatformError::PermissionDenied);
         assert_eq!(strip.state(), expected);
+    }
+
+    #[test]
+    fn an_app_missing_from_an_incomplete_list_may_still_play() {
+        let id = |name: &str| AppId(name.into());
+        let listed = |name, is_playing| AudioApp {
+            id: id(name),
+            name: String::new(),
+            is_playing,
+        };
+        let apps = [listed("chat", true), listed("game", false)];
+        assert_eq!(says_it_plays(&apps, &id("chat"), false), Some(true));
+        assert_eq!(says_it_plays(&apps, &id("game"), true), Some(false));
+        assert_eq!(says_it_plays(&apps, &id("game"), false), None);
+        assert_eq!(says_it_plays(&[], &id("chat"), false), None);
+    }
+
+    #[test]
+    fn a_missing_answer_is_asked_for_again_but_ever_less_often() {
+        let mut playing = PlayingAnswer::default();
+        let mut asked = Vec::new();
+        for look in 0..100 {
+            let answer = playing.get(|| {
+                asked.push(look);
+                None
+            });
+            assert_eq!(answer, None);
+        }
+        assert_eq!(asked, [0, 1, 3, 7, 15, 31, 63, 95]);
+    }
+
+    #[test]
+    fn a_real_answer_is_asked_for_once() {
+        for answer in [Some(true), Some(false)] {
+            let mut playing = PlayingAnswer::default();
+            assert_eq!(playing.get(|| answer), answer);
+            assert_eq!(playing.get(|| panic!("asked again")), answer);
+        }
     }
 }

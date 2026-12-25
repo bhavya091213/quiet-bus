@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use quietbus_core::platform::PlatformError;
 use windows::core::{Owned, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{FILETIME, HANDLE};
+use windows::Win32::Foundation::{E_ACCESSDENIED, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -14,12 +14,14 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+    PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE,
 };
 
 use crate::app_identity::ProcessFacts;
 use crate::com::os_error;
+use crate::routing::Root;
 
 /// The longest path Windows allows, in UTF-16 units.
 const MAX_PATH_UNITS: usize = 32_768;
@@ -66,12 +68,7 @@ impl ProcessTable {
     pub(crate) fn facts(&self, pid: u32) -> Option<ProcessFacts> {
         let (parent, file) = self.0.get(&pid)?;
         // Some protected games refuse this. They are still listed, by file name.
-        // SAFETY: the returned handle is valid and owned only by `Owned`.
-        let owned = unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-                .map(|handle| Owned::new(handle))
-                .ok()
-        };
+        let owned = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok();
         // A plain copy. `owned` closes the handle at the end of this function.
         let process = owned.as_deref().copied();
         Some(ProcessFacts {
@@ -80,6 +77,42 @@ impl ProcessTable {
             path: process.and_then(image_path).unwrap_or_else(|| file.clone()),
         })
     }
+}
+
+/// Tells when one process ends, even if its id is used again.
+pub(crate) struct ProcessWatch(Owned<HANDLE>);
+
+impl ProcessWatch {
+    /// `None` when the process refuses to be watched. Fails when it is gone or
+    /// another one has its id. While the watch lives, the id is not used again.
+    pub(crate) fn open(root: Root) -> Result<Option<Self>, PlatformError> {
+        let rights = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let (watch, started) = match open(root.pid, rights) {
+            Ok(process) => {
+                let started = start_time(*process);
+                (Some(Self(process)), started)
+            }
+            // It may still allow one of the two.
+            Err(error) if error.code() == E_ACCESSDENIED => {
+                let query = open(root.pid, PROCESS_QUERY_LIMITED_INFORMATION).ok();
+                let watch = open(root.pid, PROCESS_SYNCHRONIZE).ok().map(Self);
+                (watch, query.and_then(|process| start_time(*process)))
+            }
+            Err(error) => return Err(os_error("finding the app's process again", &error)),
+        };
+        root.check(started, watch.as_ref().is_some_and(Self::has_ended))?;
+        Ok(watch)
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        // SAFETY: the handle is open for waiting for as long as `self` lives.
+        unsafe { WaitForSingleObject(*self.0, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+fn open(pid: u32, rights: PROCESS_ACCESS_RIGHTS) -> windows::core::Result<Owned<HANDLE>> {
+    // SAFETY: the returned handle is valid and owned only by `Owned`.
+    unsafe { OpenProcess(rights, false, pid).map(|handle| Owned::new(handle)) }
 }
 
 fn start_time(process: HANDLE) -> Option<u64> {
@@ -161,4 +194,61 @@ fn query<'a>(block: &'a [u32], key: &str, unit_bytes: usize) -> Option<&'a [u16]
 fn until_null(units: &[u16]) -> String {
     let text = units.split(|unit| *unit == 0).next().unwrap_or_default();
     String::from_utf16_lossy(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    /// It waits for input that never comes.
+    fn waiting_child() -> (Child, Root) {
+        let child = Command::new("cmd")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let facts = ProcessTable::snapshot().unwrap().facts(child.id()).unwrap();
+        let root = Root {
+            pid: child.id(),
+            started: facts.started,
+        };
+        (child, root)
+    }
+
+    #[test]
+    fn a_process_that_is_gone_or_replaced_is_not_watched() {
+        let (mut child, root) = waiting_child();
+        let replaced = Root {
+            started: root.started.map(|time| time - 1),
+            ..root
+        };
+        let running = (ProcessWatch::open(root), ProcessWatch::open(replaced));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(matches!(running.0, Ok(Some(_))));
+        assert!(matches!(running.1, Err(PlatformError::Os(_))));
+        drop(running);
+        // `child` still holds the ended process, so its id can be opened.
+        let ended = ProcessWatch::open(root);
+        assert!(matches!(ended, Err(PlatformError::Os(_))));
+        drop(child);
+        let gone = ProcessWatch::open(root);
+        assert!(matches!(gone, Err(PlatformError::Os(_))));
+    }
+
+    #[test]
+    fn an_ended_process_is_noticed_and_no_longer_listed() {
+        let (mut child, root) = waiting_child();
+        let watch = ProcessWatch::open(root).unwrap().unwrap();
+        let facts = || ProcessTable::snapshot().unwrap().facts(child.id());
+        let running = (watch.has_ended(), facts());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!running.0);
+        assert_eq!(running.1.unwrap().parent, std::process::id());
+        // `watch` still holds the process, and Windows must leave it out anyway.
+        assert!(watch.has_ended());
+        assert_eq!(ProcessTable::snapshot().unwrap().facts(child.id()), None);
+    }
 }

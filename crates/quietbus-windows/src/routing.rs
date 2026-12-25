@@ -4,6 +4,7 @@
 use quietbus_core::platform::{AppId, PlatformError};
 
 use crate::app_identity::{belongs_to, parent_of, ProcessFacts};
+use crate::cables::Output;
 
 const MAX_DEPTH: usize = 32;
 
@@ -13,6 +14,23 @@ const MAX_DEPTH: usize = 32;
 pub(crate) struct Root {
     pub(crate) pid: u32,
     pub(crate) started: Option<u64>,
+}
+
+impl Root {
+    /// Fails when the process that has this id now is not the one that was
+    /// listed. Listing again helps, so the error is one that is tried again.
+    pub(crate) fn check(self, started: Option<u64>, has_ended: bool) -> Result<(), PlatformError> {
+        if has_ended || started != self.started {
+            return Err(PlatformError::Os("the app's process has just ended".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Whether an open capture is still needed. `None` stands for a whole cable.
+/// Without start times, a new process with an old id looks like the ended one.
+pub(crate) fn is_wanted(wanted: &[Option<Root>], root: Option<Root>, has_ended: bool) -> bool {
+    !has_ended && wanted.contains(&root)
 }
 
 /// The topmost processes of an app. Their trees cover all of its processes, and
@@ -63,23 +81,21 @@ fn ancestors(pid: u32, lookup: &impl Fn(u32) -> Option<ProcessFacts>) -> Vec<u32
 
 /// The device to play on when following the system's default.
 ///
-/// Playing into a cable that feeds the mix would be a loop, and playing into the
-/// mic's cable would send app audio to the call. So when the default becomes one
-/// of them, the bus stays where it is.
+/// Installing a cable can make it the default. Playing into the mic's cable would
+/// send app audio to the call, into an app's cable it would be a loop, and nobody
+/// hears any other. So when the default becomes a cable, the bus stays where it is.
 pub(crate) fn follow_default(
-    default: String,
-    current: Option<&str>,
-    is_cable_in_use: impl Fn(&str) -> bool,
-) -> Result<String, PlatformError> {
-    if !is_cable_in_use(&default) {
+    default: Output,
+    current: Option<Output>,
+) -> Result<Output, PlatformError> {
+    if default.cable.is_none() {
         return Ok(default);
     }
     current
-        .filter(|id| !is_cable_in_use(id))
-        .map(str::to_owned)
+        .filter(|output| output.cable.is_none())
         .ok_or_else(|| {
             PlatformError::Unsupported(
-                "the default output is a virtual cable that Quietbus uses".into(),
+                "the default output is a virtual cable, so choose another output".into(),
             )
         })
 }
@@ -88,6 +104,7 @@ pub(crate) fn follow_default(
 mod tests {
     use super::*;
     use crate::app_identity::app_id;
+    use quietbus_core::platform::DeviceId;
 
     const CHAT: &str = "C:\\Chat\\chat.exe";
 
@@ -105,6 +122,33 @@ mod tests {
             .iter()
             .map(|root| root.pid)
             .collect()
+    }
+
+    fn root(pid: u32, started: Option<u64>) -> Root {
+        Root { pid, started }
+    }
+
+    #[test]
+    fn a_reused_id_or_an_ended_process_is_refused() {
+        let listed = root(10, Some(5));
+        assert!(listed.check(Some(5), false).is_ok());
+        for (started, has_ended) in [(Some(6), false), (None, false), (Some(5), true)] {
+            let refused = listed.check(started, has_ended);
+            assert!(matches!(refused, Err(PlatformError::Os(_))));
+        }
+        // It refused to tell when it was listed, and still does.
+        assert!(root(10, None).check(None, false).is_ok());
+        assert!(root(10, None).check(Some(5), false).is_err());
+    }
+
+    #[test]
+    fn a_capture_is_kept_until_its_process_ends_or_is_replaced() {
+        let wanted = [Some(root(10, None)), Some(root(11, Some(5)))];
+        assert!(is_wanted(&wanted, Some(root(10, None)), false));
+        assert!(!is_wanted(&wanted, Some(root(10, None)), true));
+        assert!(is_wanted(&wanted, Some(root(11, Some(5))), false));
+        assert!(!is_wanted(&wanted, Some(root(11, Some(4))), false));
+        assert!(is_wanted(&[None], None, false));
     }
 
     #[test]
@@ -147,12 +191,38 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_followed_unless_it_is_a_source() {
-        let is_source = |id: &str| id == "cable";
-        let follow = |default: &str, current| follow_default(default.into(), current, is_source);
-        assert_eq!(follow("speakers", Some("usb")), Ok("speakers".into()));
-        assert_eq!(follow("cable", Some("usb")), Ok("usb".into()));
-        assert!(follow("cable", None).is_err());
-        assert!(follow("cable", Some("cable")).is_err());
+    fn the_default_is_followed_unless_it_is_a_cable() {
+        let output = |id: &str, cable: Option<&str>| Output {
+            id: DeviceId(id.into()),
+            cable: cable.map(str::to_owned),
+        };
+        let speakers = output("speakers", None);
+        let usb = output("usb", None);
+        let cable = output("cable", Some("VB-Audio Cable A"));
+        let follow = |default: &Output, current: Option<&Output>| {
+            follow_default(default.clone(), current.cloned())
+        };
+        assert_eq!(follow(&speakers, None), Ok(speakers.clone()));
+        assert_eq!(follow(&speakers, Some(&usb)), Ok(speakers));
+        assert_eq!(follow(&cable, Some(&usb)), Ok(usb));
+        assert!(follow(&cable, None).is_err());
+        assert!(follow(&cable, Some(&cable)).is_err());
+    }
+
+    #[test]
+    fn a_protected_app_is_captured_once() {
+        // Windows hides the start time and folder of protected processes.
+        let hidden = |parent, file: &str| ProcessFacts {
+            parent,
+            started: None,
+            path: file.into(),
+        };
+        let lookup = |pid| match pid {
+            10 => Some(hidden(1, "game.exe")),
+            11 => Some(hidden(10, "game.exe")),
+            _ => None,
+        };
+        let found = roots(&[10, 11], lookup, &app_id("game.exe"), 99);
+        assert_eq!(found.iter().map(|root| root.pid).collect::<Vec<_>>(), [10]);
     }
 }
