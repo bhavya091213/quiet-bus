@@ -3,20 +3,20 @@
 //!
 //! Ported from libDF (MIT or Apache-2.0); see `THIRD_PARTY.md`.
 
+mod features;
 mod network;
-mod spectrum;
 
 use quietbus_core::denoise::ComputeTarget;
 use realfft::num_complex::Complex32;
 
 use crate::frame::{FrameModel, ModelError, HOP};
+use crate::silence::SilenceGate;
+use crate::stft::{Spectrum, BINS, WINDOW};
+use features::Features;
 use network::{Network, Prediction, TractNetwork, DF_BINS, DF_ORDER};
-use spectrum::{Features, Spectrum, BINS};
 
 /// Frames the network hears before it answers for one.
 const LOOKAHEAD: usize = 2;
-/// Mean power below which a hop counts as silence, about -70 dBFS.
-const SILENCE: f32 = 1.0e-7;
 const SILENT_HOPS: usize = 5;
 
 /// Much cleaner than RNNoise, with about twice the delay.
@@ -28,7 +28,7 @@ pub struct DeepFilterNet3 {
     /// Noisy spectra, oldest first.
     history: [Vec<Complex32>; DF_ORDER],
     clean: Vec<Complex32>,
-    silent_hops: usize,
+    silence: SilenceGate,
 }
 
 impl DeepFilterNet3 {
@@ -48,7 +48,7 @@ impl DeepFilterNet3 {
             prediction: Prediction::default(),
             history: std::array::from_fn(|_| vec![Complex32::default(); BINS]),
             clean: vec![Complex32::default(); BINS],
-            silent_hops: 0,
+            silence: SilenceGate::new(SILENT_HOPS),
         })
     }
 
@@ -77,16 +77,12 @@ impl DeepFilterNet3 {
 
 impl FrameModel for DeepFilterNet3 {
     fn process(&mut self, input: &[f32; HOP], output: &mut [f32; HOP]) -> Result<(), ModelError> {
-        let power = input.iter().map(|s| s * s).sum::<f32>() / HOP as f32;
-        self.silent_hops = if power < SILENCE {
-            self.silent_hops + 1
-        } else {
-            0
-        };
+        let resting = self.silence.may_rest(input);
         self.history.rotate_left(1);
         let newest = &mut self.history[DF_ORDER - 1];
         self.spectrum.analyse(input, newest)?;
-        if self.silent_hops > SILENT_HOPS {
+        newest.iter_mut().for_each(|bin| *bin /= WINDOW as f32);
+        if resting {
             self.clean.fill(Complex32::default());
         } else {
             self.features.update(newest);
@@ -107,11 +103,40 @@ impl FrameModel for DeepFilterNet3 {
         self.history
             .iter_mut()
             .for_each(|h| h.fill(Complex32::default()));
-        self.silent_hops = 0;
+        self.silence = SilenceGate::new(SILENT_HOPS);
         Ok(())
     }
 
     fn compute(&self) -> ComputeTarget {
         self.network.compute()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// libDF's default thresholds drop the filter on loud, clean speech, which the
+    /// lowest 4.8 kHz depend on.
+    #[test]
+    fn never_uses_the_gains_without_the_filter() {
+        let mut model = DeepFilterNet3::new(ComputeTarget::Cpu).unwrap();
+        let mut used = 0;
+        for hop in 0..300 {
+            let input = std::array::from_fn(|n| syllable((hop * HOP + n) as f32 / 48_000.0));
+            model.process(&input, &mut [0.0; HOP]).unwrap();
+            if let Some(gains) = &model.prediction.gains {
+                let silenced = gains.iter().all(|gain| *gain == 0.0);
+                assert!(silenced || model.prediction.filter.is_some(), "hop {hop}");
+                used += usize::from(!silenced);
+            }
+        }
+        assert!(used > 100, "only {used} hops had gains");
+    }
+
+    fn syllable(t: f32) -> f32 {
+        let phase = std::f32::consts::TAU * 120.0 * t - 6.0 * (t * 4.0).cos();
+        let buzz: f32 = (1..20).map(|h| (phase * h as f32).sin() / h as f32).sum();
+        buzz * 0.15 * (t * 9.0).sin().max(0.0)
     }
 }

@@ -5,7 +5,7 @@ use realfft::num_complex::Complex32;
 use tract_onnx::prelude::*;
 use tract_pulse::model::{PulsedModel, PulsedModelExt};
 
-use super::spectrum::{Features, BANDS};
+use super::features::{Features, BANDS};
 use crate::frame::ModelError;
 
 pub(super) const DF_BINS: usize = 96;
@@ -17,8 +17,6 @@ const EMBEDDING: usize = CHANNELS * BANDS / 4;
 const NOISE_ONLY_DB: f32 = -10.0;
 /// Above this the audio is clean already.
 const CLEAN_DB: f32 = 30.0;
-/// Above this the gains are enough.
-const GAINS_ONLY_DB: f32 = 20.0;
 
 /// What to do to one frame. `None` means leave it alone.
 #[derive(Default)]
@@ -119,7 +117,7 @@ impl Network for TractNetwork {
             return Err("the encoder has the wrong outputs".into());
         };
         let snr = if self.every_stage {
-            GAINS_ONLY_DB
+            CLEAN_DB
         } else {
             *snr.to_scalar::<f32>()?
         };
@@ -130,8 +128,8 @@ impl Network for TractNetwork {
             let input = [emb, e3, e2, e1, e0].into_iter().cloned().collect();
             let gains = self.gains.state.run(input)?;
             out.gains = Some(gains[0].as_slice::<f32>()?.try_into()?);
-        }
-        if (NOISE_ONLY_DB..=GAINS_ONLY_DB).contains(&snr) {
+            // libDF can skip this above 20 dB, but the gains alone are wrong for
+            // the lowest bins and damage loud speech; see `docs/DECISIONS.md`.
             let taps = self.filter.state.run(tvec!(emb.clone(), c0.clone()))?;
             let taps = taps[0].as_slice::<f32>()?.chunks_exact(2);
             out.filter = Some(taps.map(|c| Complex32::new(c[0], c[1])).collect());

@@ -43,6 +43,23 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## DPDFNet-2 at 48 kHz (weights)
+
+- Source: <https://github.com/ceva-ip/DPDFNet>, commit
+  `9bd9844a227bb6aa57e55588d8d0e961fcff1c46`, which links to the official model
+  page <https://huggingface.co/Ceva-IP/DPDFNet>, revision
+  `dd6818d00f50c836fed43a6243ebe49116de5964`.
+- Licence: Apache-2.0 for the code and, on the model page, for the weights. A copy
+  is in `crates/quietbus-neural/models/dpdfnet/LICENSE`; binary releases must
+  include it. The project has no NOTICE file.
+- `crates/quietbus-neural/models/dpdfnet/` holds the unmodified file. Its code is
+  not used: `src/dpdfnet.rs` only runs the network. `tests/data/dpdfnet2_official.f32`
+  is output of the official code for a synthetic signal.
+
+| File | SHA-256 |
+|---|---|
+| [`dpdfnet2_48khz_hr.onnx`](https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet2_48khz_hr.onnx) | `7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b` |
+
 ## RNNoise (weights and code, through a dependency)
 
 - Source: the [nnnoiseless](https://crates.io/crates/nnnoiseless) crate 0.5.2, a Rust

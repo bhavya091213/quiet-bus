@@ -8,9 +8,12 @@
 
 mod deepfilter;
 mod denoiser;
+mod dpdfnet;
 mod frame;
 mod resample;
 mod rnnoise;
+mod silence;
+mod stft;
 mod worker;
 
 use std::any::Any;
@@ -20,6 +23,7 @@ use quietbus_core::denoise::{ComputeTarget, NeuralModel};
 
 pub use deepfilter::DeepFilterNet3;
 pub use denoiser::NeuralDenoiser;
+pub use dpdfnet::DpdfNet;
 pub use frame::{FrameModel, ModelError, ModelLoader, HOP, MODEL_RATE};
 pub use rnnoise::RnNoise;
 pub use worker::WorkerHealth;
@@ -40,7 +44,9 @@ pub struct NeuralOptions {
     /// Time the worker gets for one 10 ms frame, on top of `max_block`. Longer
     /// is safer on a busy machine and adds the same amount of delay.
     pub deadline_ms: f32,
-    /// Where to run the model.
+    /// Where to run the model. No model has an accelerated version yet, so every
+    /// target runs on the CPU. Show [`NeuralDenoiser::compute`] to the user, not
+    /// this wish.
     pub compute: ComputeTarget,
     /// Runs first on the worker thread, so that a backend can raise its priority
     /// or join the device's audio workgroup. The guard it returns is dropped on
@@ -103,6 +109,9 @@ pub fn latency_frames(model: NeuralModel, options: &NeuralOptions) -> Option<usi
 }
 
 /// Loads a model and starts its worker. Slow: never call it on an audio thread.
+///
+/// DPDFNet-2 and DPDFNet-8 are [`NeuralError::Unsupported`]: they miss too many
+/// deadlines. To measure [`DpdfNet`], pass it to [`NeuralDenoiser::new`].
 ///
 /// # Errors
 /// Returns an error when the model is not available or cannot start.
