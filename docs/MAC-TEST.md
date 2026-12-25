@@ -122,7 +122,9 @@ Add your Mac model, macOS version, microphone and headphones, and say whether
 the headphones use Bluetooth. Please also try unplugging your microphone and
 plugging it back in.
 
-VST plugins are not in this version. They come in a later one.
+VST3 plugins are new and no commercial one has been tried yet. Pick a strip,
+press "Add a plugin", add an effect you trust, then "Open" its window. If a
+plugin crashes, Quietbus stops with it.
 
 ## Undo everything
 
