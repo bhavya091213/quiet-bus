@@ -1,5 +1,5 @@
 //! Measures each model's CPU share and time per 10 ms frame, without threads.
-//! Run with `cargo run --release -p quietbus-neural --example bench`.
+//! Run with `cargo run --release -p quietbus-neural --example neural_bench`.
 
 use std::hint::black_box;
 use std::time::Instant;
