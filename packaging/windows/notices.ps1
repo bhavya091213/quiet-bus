@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-Writes THIRD-PARTY-NOTICES.txt: the licences of the Rust libraries in Quietbus.
+Writes THIRD-PARTY-NOTICES.txt: the licences of the Rust libraries in Quietbus,
+and of code from others inside Quietbus' own crates.
 Run it after every change to the dependencies.
 .PARAMETER Check
 Changes nothing, and fails if the file is out of date.
@@ -18,6 +19,12 @@ function Get-Metadata {
         --manifest-path (Join-Path $PSScriptRoot '../../Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }
     return ($json -join "`n") | ConvertFrom-Json
+}
+
+# Our own crates have such files only for code that came from someone else.
+function Get-LicenceFiles($Package) {
+    $folder = Split-Path $Package.manifest_path
+    return , @(Get-ChildItem -LiteralPath $folder -File | Where-Object { $_.Name -match $licenceNames })
 }
 
 # Every library that the workspace needs at run time on Windows. That includes
@@ -38,15 +45,16 @@ function Get-Libraries($Metadata) {
             }
         }
     }
-    return $Metadata.packages |
-        Where-Object { $seen.ContainsKey($_.id) -and $Metadata.workspace_members -notcontains $_.id }
+    return $Metadata.packages | Where-Object {
+        $seen.ContainsKey($_.id) -and
+        ($Metadata.workspace_members -notcontains $_.id -or (Get-LicenceFiles $_).Count -gt 0)
+    }
 }
 
 # The licence texts of one library. If its author left them out, they come from
 # licences\<name>-<version>.txt next to this script.
 function Get-LicenceTexts($Package) {
-    $folder = Split-Path $Package.manifest_path
-    $files = @(Get-ChildItem -LiteralPath $folder -File | Where-Object { $_.Name -match $licenceNames })
+    $files = Get-LicenceFiles $Package
     if ($files.Count -eq 0) {
         $own = Join-Path $PSScriptRoot "licences/$($Package.name)-$($Package.version).txt"
         if (-not (Test-Path -LiteralPath $own)) {

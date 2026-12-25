@@ -1,8 +1,10 @@
 //! Reads the command line.
 
+use quietbus_core::denoise::ComputeTarget;
+
 pub const HELP: &str = "\
 Runs one part of the Windows backend without the app, for docs/WINDOWS.md.
-mic, app and cable pass the sound on unchanged.
+mic, app and cable pass the sound on unchanged, unless mic gets --noise.
 
 cargo run --release -p quietbus-windows --example stream -- COMMAND [options]
 
@@ -15,6 +17,8 @@ cargo run --release -p quietbus-windows --example stream -- COMMAND [options]
 
   --input TEXT          mic: the input whose name contains TEXT
   --jack N              mic: which jack of the interface, from 1
+  --noise cpu|gpu       mic: removes noise with RNNoise, on the CPU or on an
+                        AMD GPU, and applies the default voice settings
   --cable TEXT          app, cable: the app cable whose name contains TEXT
   --output TEXT         app, cable, tone: play here, not on the default output
   --remove-after N      app: removes the first app after N seconds
@@ -48,6 +52,7 @@ pub struct Options {
     pub input: Option<String>,
     /// Zero-based.
     pub channel: u16,
+    pub noise: Option<ComputeTarget>,
     pub cable: Option<String>,
     pub output: Option<String>,
     pub remove_after: Option<u64>,
@@ -63,6 +68,7 @@ impl Default for Options {
             apps: Vec::new(),
             input: None,
             channel: 0,
+            noise: None,
             cable: None,
             output: None,
             remove_after: None,
@@ -96,6 +102,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
             "--jack" => {
                 let jack = u16::try_from(number(&arg, &value()?)?);
                 options.channel = jack.map_err(|_| "--jack is too large")? - 1;
+            }
+            "--noise" if options.command == Command::Mic => {
+                options.noise = Some(match value()?.as_str() {
+                    "cpu" => ComputeTarget::Cpu,
+                    "gpu" => ComputeTarget::Accelerator,
+                    other => return Err(format!("--noise needs cpu or gpu, not {other:?}")),
+                });
             }
             "--cable" => options.cable = Some(value()?),
             "--output" => options.output = Some(value()?),
@@ -165,11 +178,12 @@ mod tests {
             command: Command::Mic,
             input: Some("Scarlett".into()),
             channel: 1,
+            noise: Some(ComputeTarget::Accelerator),
             seconds: Some(2),
             times: 50,
             ..Options::default()
         };
-        let line = "mic --input Scarlett --jack 2 --seconds 2 --times 50";
+        let line = "mic --input Scarlett --jack 2 --noise gpu --seconds 2 --times 50";
         assert_eq!(run(line), Ok(mic));
         let app = Options {
             command: Command::App,
@@ -215,6 +229,9 @@ mod tests {
             "mic --seconds soon",
             "mic --times 5",
             "mic --silent",
+            "mic --noise",
+            "mic --noise rocm",
+            "tone --noise cpu",
             "tone 440",
             "tone --level 0",
             "tone --seconds 0",

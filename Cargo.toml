@@ -33,3 +33,4 @@ quietbus-core = { path = "crates/quietbus-core" }
 quietbus-neural = { path = "crates/quietbus-neural" }
 quietbus-macos = { path = "crates/quietbus-macos" }
 quietbus-windows = { path = "crates/quietbus-windows" }
+quietbus-hip = { path = "crates/quietbus-hip" }

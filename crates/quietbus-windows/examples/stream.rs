@@ -8,6 +8,9 @@
 
 #[path = "stream/args.rs"]
 mod args;
+#[cfg(windows)]
+#[path = "stream/noise.rs"]
+mod noise;
 #[path = "probe/pick.rs"]
 mod pick;
 #[path = "stream/play_tone.rs"]
@@ -126,6 +129,14 @@ fn mic(platform: &dyn Platform, options: &Options) -> Result<(), String> {
         input_channel: options.channel,
         virtual_mic: cable.playback.id,
     };
+    #[cfg(windows)]
+    if let Some(compute) = options.noise {
+        let (processor, report) = noise::removal(compute);
+        let stream = platform.start_mic(route, processor).map_err(text)?;
+        let watched = watch(options, vec![("mic".into(), stream)]);
+        println!("{}", report.describe());
+        return watched;
+    }
     let stream = platform.start_mic(route, unchanged()).map_err(text)?;
     watch(options, vec![("mic".into(), stream)])
 }

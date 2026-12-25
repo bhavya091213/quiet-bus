@@ -209,6 +209,9 @@ name = "quietbus-windows"
 version = "0.1.0"
 dependencies = [
  "quietbus-core",
+ "quietbus-dsp",
+ "quietbus-hip",
+ "quietbus-neural",
  "rtrb",
  "windows",
  "windows-core",
