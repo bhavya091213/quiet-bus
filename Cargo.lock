@@ -3959,6 +3959,7 @@ version = "0.1.0"
 dependencies = [
  "quietbus-core",
  "quietbus-dsp",
+ "quietbus-plugins",
  "serde",
  "serde_json",
 ]

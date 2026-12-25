@@ -14,6 +14,7 @@ mod config;
 mod meter;
 mod mixer;
 mod noise;
+mod plugins;
 mod runner;
 mod snapshot;
 mod store;
@@ -26,6 +27,10 @@ pub use noise::{
     needs_restart, NoNoiseRemoval, NoiseAmounts, NoiseFactory, NoiseRequest, Preset, RoomProfile,
     MODELS,
 };
+pub use plugins::{InstalledPlugins, PluginLibrary, SavedPlugin};
+pub use quietbus_plugins::host::{PluginError, PluginInstance};
+pub use quietbus_plugins::scan::ScanResult;
+pub use quietbus_plugins::vst3::PluginClass;
 pub use snapshot::{AppSnapshot, Condition, MicSnapshot, Room, Snapshot, StripSnapshot};
 pub use store::{Loaded, Store};
 pub use strip::StripId;
