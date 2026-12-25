@@ -101,6 +101,9 @@ pub struct Snapshot {
     pub apps: Vec<AppSnapshot>,
     /// Where apps are heard.
     pub output: OutputTarget,
+    /// Delay and dropouts of the output apps share. Add the delay to a strip's
+    /// own to know how late that app is heard.
+    pub output_stats: Option<StreamStats>,
     /// Devices that can play, without virtual ones.
     pub outputs: Vec<Device>,
     /// Why settings could not be read or saved.

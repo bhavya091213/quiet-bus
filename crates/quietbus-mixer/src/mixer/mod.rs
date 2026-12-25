@@ -308,6 +308,7 @@ impl Mixer {
                 .map(|(number, app)| self.app_snapshot(number, app))
                 .collect(),
             output: self.config.output.clone(),
+            output_stats: self.bus.stream().map(|bus| bus.stats()),
             outputs: self.devices.iter().filter(can_play).cloned().collect(),
             settings_problem: self
                 .save_problem
@@ -348,15 +349,29 @@ impl Mixer {
         }
     }
 
-    /// Plays apps on another output.
-    pub fn set_output(&mut self, output: OutputTarget) {
+    /// Plays apps on another output. Returns false for the virtual mic's own
+    /// cable, which would send every app to the call.
+    pub fn set_output(&mut self, output: OutputTarget) -> bool {
+        if self.is_virtual_mic(&output) {
+            return false;
+        }
         if output == self.config.output {
-            return;
+            return true;
         }
         self.config.output = output;
         self.has_unsaved = true;
         self.stop_apps();
         self.keep_running(Instant::now());
+        true
+    }
+
+    /// True when the user picked an end of the virtual mic's cable by hand.
+    fn is_virtual_mic(&self, output: &OutputTarget) -> bool {
+        let OutputTarget::Device { id, .. } = output else {
+            return false;
+        };
+        let cable = self.mic.cable.as_ref();
+        cable.is_some_and(|c| c.playback.id == *id || c.recording.id == *id)
     }
 }
 

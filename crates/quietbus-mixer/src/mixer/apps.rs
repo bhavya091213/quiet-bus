@@ -11,7 +11,7 @@ use crate::config::StripConfig;
 use crate::runner::Failure;
 use crate::snapshot::Condition;
 use crate::strip::{Strip, StripId};
-use crate::words::{explain, APPS_REFUSED, APP_SILENT, NO_APP_CABLE};
+use crate::words::{explain, APPS_REFUSED, APP_SILENT, NO_APP_CABLE, OUTPUT_IS_MIC};
 
 impl Mixer {
     /// Whether apps changed, or `None` when the system could not list them.
@@ -99,6 +99,10 @@ impl Mixer {
         let cable = self.app_cable()?;
         if self.bus.stream().is_none() {
             let output = self.config.output.clone();
+            // An older settings file or a new driver can still name the cable.
+            if self.is_virtual_mic(&output) {
+                return Err(Failure::lasting(OUTPUT_IS_MIC));
+            }
             let bus = self.platform.open_app_bus(output, master_factory());
             self.bus.opened(bus.map_err(refused)?, now);
         }
