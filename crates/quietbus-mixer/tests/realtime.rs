@@ -6,10 +6,13 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::Arc;
 
-use common::{mixer, strip_of, Computer, Kind};
+use common::plugins::FakePlugin;
+use common::{mixer, strip_of, Computer, FakeNoise, Kind};
 use quietbus_core::denoise::NeuralModel;
-use quietbus_mixer::{StripConfig, StripId};
+use quietbus_mixer::{Mixer, Offered, PluginBoard, StripConfig, StripId};
+use quietbus_plugins::PluginRack;
 
 struct CountingAllocator;
 
@@ -60,6 +63,40 @@ fn processing_never_allocates_at_any_block_length() {
             computer.process(is_this, &mut audio[..length]);
             let after = ALLOCATIONS.with(Cell::get);
             assert_eq!(after, before, "{kind:?} with {length} samples");
+        }
+    }
+}
+
+#[test]
+fn plugins_never_allocate_while_they_play_or_are_replaced() {
+    for model in [NeuralModel::None, NeuralModel::RnNoise] {
+        let computer = Computer::new();
+        let board = Arc::new(PluginBoard::default());
+        let noise = Arc::new(FakeNoise::default());
+        let platform = Box::new(computer.clone());
+        let mut mixer = Mixer::with_plugins(platform, noise, None, Arc::clone(&board));
+        for id in board.strips() {
+            let mut config = StripConfig::for_app();
+            config.noise.model = model;
+            assert!(mixer.change_strip(&id, config));
+        }
+        mixer.set_mic_on(true);
+        mixer.set_apps_on(true);
+        let mut audio = vec![0.3_f32; 8_192];
+        for gain in [2.0, 3.0] {
+            for id in board.strips() {
+                let plugins = board.strip(&id).unwrap();
+                let mut rack = PluginRack::new();
+                rack.push(Box::new(FakePlugin { gain, delay: 0 }));
+                let chain = rack.prepare(plugins.format().unwrap()).unwrap();
+                assert_eq!(plugins.offer(chain), Offered::Playing);
+            }
+            for kind in computer.open() {
+                let before = ALLOCATIONS.with(Cell::get);
+                computer.process(|k| *k == kind, &mut audio);
+                let after = ALLOCATIONS.with(Cell::get);
+                assert_eq!(after, before, "{kind:?} with {model:?}");
+            }
         }
     }
 }

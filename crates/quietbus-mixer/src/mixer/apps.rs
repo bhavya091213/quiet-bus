@@ -43,9 +43,14 @@ impl Mixer {
                 continue;
             }
             let saved = self.config.apps.get(&found.id.0).copied();
+            let plugins = self.board.as_ref().map(|board| {
+                let saved = self.config.app_plugins.get(&found.id.0);
+                let id = StripId::App(found.id.clone());
+                board.add(id, saved.cloned().unwrap_or_default())
+            });
             self.apps.push(App {
                 app: found,
-                strip: Strip::new(saved.unwrap_or_else(StripConfig::for_app)),
+                strip: Strip::new(saved.unwrap_or_else(StripConfig::for_app), plugins),
                 is_present: true,
             });
             changed = true;

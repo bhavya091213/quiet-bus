@@ -27,7 +27,9 @@ pub use noise::{
     needs_restart, NoNoiseRemoval, NoiseAmounts, NoiseFactory, NoiseRequest, Preset, RoomProfile,
     MODELS,
 };
-pub use plugins::{InstalledPlugins, PluginLibrary, SavedPlugin};
+pub use plugins::{
+    InstalledPlugins, Offered, PluginBoard, PluginLibrary, SavedPlugin, StripPlugins,
+};
 pub use quietbus_plugins::host::{PluginError, PluginInstance};
 pub use quietbus_plugins::scan::ScanResult;
 pub use quietbus_plugins::vst3::PluginClass;

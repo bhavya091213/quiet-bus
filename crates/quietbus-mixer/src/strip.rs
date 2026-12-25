@@ -9,6 +9,7 @@ use quietbus_dsp::SharedSettings;
 use crate::config::StripConfig;
 use crate::meter::Level;
 use crate::noise::{needs_restart, NoiseAmounts, NoiseFactory};
+use crate::plugins::StripPlugins;
 use crate::runner::Runner;
 use crate::snapshot::{Condition, StripSnapshot};
 
@@ -61,17 +62,20 @@ pub(crate) struct Strip {
     pub(crate) amounts: Arc<NoiseAmounts>,
     pub(crate) level: Arc<Level>,
     pub(crate) health: NoiseHealth,
+    /// `None` when the host has no plugins.
+    pub(crate) plugins: Option<StripPlugins>,
     pub(crate) runner: Runner<dyn ActiveStream>,
 }
 
 impl Strip {
-    pub(crate) fn new(config: StripConfig) -> Self {
+    pub(crate) fn new(config: StripConfig, plugins: Option<StripPlugins>) -> Self {
         Self {
             config,
             shared: Arc::new(SharedSettings::new(config.heard())),
             amounts: Arc::new(NoiseAmounts::new(&config.noise)),
             level: Arc::default(),
             health: NoiseHealth::default(),
+            plugins,
             runner: Runner::default(),
         }
     }
