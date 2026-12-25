@@ -111,6 +111,14 @@ impl Mixer {
             // The default moved, the user chose another or the device is gone.
             self.mic.strip.runner.stop();
         }
+        // Without a virtual mic, permission to listen would be of no use yet.
+        if self.mic.cable.is_none() && self.devices_problem.is_none() {
+            if self.mic.strip.runner.is_due(now) {
+                let missing = Failure::lasting(NO_VIRTUAL_MIC);
+                self.mic.strip.runner.failed(missing, now);
+            }
+            return;
+        }
         if !self.may_open_mic(now) || !self.mic.strip.runner.is_due(now) {
             return;
         }

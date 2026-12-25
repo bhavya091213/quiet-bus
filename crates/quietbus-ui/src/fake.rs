@@ -30,6 +30,8 @@ struct Slot {
     processor: Box<dyn BlockProcessor>,
     factory: ProcessorFactory,
     dropouts: u64,
+    /// Loudest sample of the newest block that came out.
+    peak: f32,
     ended: Option<PlatformError>,
 }
 
@@ -247,7 +249,16 @@ impl FakePlatform {
                 frame.fill(sample);
             }
             slot.processor.process(&mut audio);
+            slot.peak = audio.iter().fold(0.0, |peak, s| peak.max(s.abs()));
         }
+    }
+
+    /// Loudest sample any open mic stream let out in the newest block.
+    #[must_use]
+    pub fn mic_output(&self) -> f32 {
+        let world = self.world();
+        let mics = world.slots.iter().filter(|s| s.app.is_none());
+        mics.fold(0.0, |peak, s| peak.max(s.peak))
     }
 
     /// Keeps stepping in real time until the process ends.
@@ -287,6 +298,7 @@ impl FakePlatform {
             processor,
             factory,
             dropouts: 0,
+            peak: 0.0,
             ended: None,
         });
         Ok(Box::new(FakeStream {

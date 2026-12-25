@@ -13,15 +13,15 @@ use slint::{
 
 use quietbus_core::denoise::NeuralModel;
 use quietbus_core::platform::OutputTarget;
-use quietbus_mixer::{Condition, Mixer, Preset, StripConfig};
+use quietbus_mixer::{MicInput, Mixer, Preset, StripConfig, StripLine};
 
 use crate::cpu::CpuMeter;
-use crate::engine::{Engine, State};
+use crate::engine::{Engine, Levels, State};
 use crate::generated::{ChoiceView, Desk, KnobView, MixerWindow, Ruler, StripView};
 use crate::meter::{ruler_position, Needle};
 use crate::noise::COMPUTE;
 use crate::strip::{Controls, Effect, KNOBS};
-use crate::view;
+use crate::view::{self, Pending};
 
 /// Meters move this often while the window can be seen, and never otherwise.
 const METER_PERIOD: Duration = Duration::from_millis(50);
@@ -29,6 +29,13 @@ const METER_PERIOD: Duration = Duration::from_millis(50);
 const TICK_PERIOD: Duration = Duration::from_secs(1);
 /// Shown when the mixer thread is gone.
 const CRASHED: &str = "The mixer stopped because of a fault. Quit Quietbus and open it again.";
+/// While changes wait longer than this, levels come straight from the strips.
+const BUSY: Duration = Duration::from_millis(200);
+/// Shown when a press waits this long for the mixer.
+const PATIENCE: Duration = Duration::from_secs(1);
+const STUCK: &str = "Still working: an audio device is slow to answer. Mute and turning off \
+                     your mic work at once, other changes have to wait.";
+const SLOW_START: &str = "An audio device is slow to answer. Your mic is not being sent yet.";
 /// Marks under every fader, in dB.
 const RULER_MARKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 
@@ -48,6 +55,9 @@ struct Inner {
     engine: RefCell<Engine>,
     /// The mixer as last heard of, with the user's newest edits on top.
     state: RefCell<Option<State>>,
+    pending: RefCell<Pending>,
+    /// Messages the user has closed, for as long as they stay true.
+    dismissed: RefCell<Vec<String>>,
     lists: Lists,
     selected: Cell<i32>,
     mic_needle: Cell<Needle>,
@@ -95,6 +105,15 @@ fn output_at(state: &State, row: i32) -> Option<OutputTarget> {
     })
 }
 
+/// The input on a line of the picker; the first line, `Some(None)`, follows the
+/// system.
+fn input_at(state: &State, row: i32) -> Option<Option<MicInput>> {
+    let Some(index) = usize::try_from(row).ok()?.checked_sub(1) else {
+        return Some(None);
+    };
+    state.snapshot.mic.inputs.get(index).cloned().map(Some)
+}
+
 impl Inner {
     fn desk(&self) -> Desk<'_> {
         self.window.global::<Desk>()
@@ -114,10 +133,15 @@ impl Inner {
             if let (Some(id), Some(config)) = (id, config) {
                 let new = change(*config);
                 if new != *config {
+                    let must_hush = new.is_muted() && !config.is_muted();
                     *config = new;
+                    // Silent from now on, however long the mixer is busy.
+                    let line = view::line(&state.snapshot, key);
+                    let hold = line.filter(|_| must_hush).map(StripLine::hold);
                     // False means that the app has quit, which the next state shows.
                     self.engine.borrow_mut().change(move |mixer| {
                         mixer.change_strip(&id, new);
+                        drop(hold);
                         Ok(())
                     });
                 }
@@ -131,9 +155,77 @@ impl Inner {
         self.engine.borrow_mut().change(change);
     }
 
-    /// Reads from the last known state, or gives the default before the first.
-    fn read<T: Default>(&self, read: impl FnOnce(&State) -> T) -> T {
-        self.state.borrow().as_ref().map(read).unwrap_or_default()
+    /// Reads from the last known state. `None` before the first.
+    fn read<T>(&self, read: impl FnOnce(&State) -> T) -> Option<T> {
+        self.state.borrow().as_ref().map(read)
+    }
+
+    fn is_ready(&self) -> bool {
+        self.state.borrow().is_some()
+    }
+
+    /// Turns the mic on or off, which shows as pending until it is done.
+    fn turn_mic(&self, on: bool) {
+        self.pending.borrow_mut().mic = Some(on);
+        // Off is silent from now on, however long the mixer is busy.
+        let hold = self.read(|s| (!on).then(|| s.snapshot.mic.strip.line.hold()));
+        self.change(move |m| {
+            m.set_mic_on(on);
+            drop(hold);
+            Ok(())
+        });
+        self.refresh();
+    }
+
+    /// Turns app mixing on or off, which shows as pending until it is done.
+    fn turn_apps(&self, on: bool) {
+        self.pending.borrow_mut().apps = Some(on);
+        self.change(move |m| {
+            m.set_apps_on(on);
+            Ok(())
+        });
+        self.refresh();
+    }
+
+    /// Everything the user should know now, most important first.
+    fn messages(&self) -> Vec<String> {
+        let mut messages = Vec::new();
+        let (is_alive, waited) = {
+            let mut engine = self.engine.borrow_mut();
+            (engine.is_alive(), engine.waited())
+        };
+        if !is_alive {
+            messages.push(CRASHED.into());
+        } else if waited >= PATIENCE {
+            let text = if self.is_ready() { STUCK } else { SLOW_START };
+            messages.push(text.into());
+        }
+        if let Some(state) = self.state.borrow().as_ref() {
+            messages.extend(state.refusal.clone());
+            messages.extend(state.snapshot.settings_problem.clone());
+        }
+        messages
+    }
+
+    /// Shows the first message the user has not closed.
+    fn show_notice(&self) {
+        let messages = self.messages();
+        let mut dismissed = self.dismissed.borrow_mut();
+        dismissed.retain(|text| messages.contains(text));
+        let shown = messages.iter().find(|text| !dismissed.contains(text));
+        let shown = shown.map(String::as_str).unwrap_or_default();
+        self.desk().set_notice(shown.into());
+    }
+
+    /// Closes the message on show until it stops being true or another comes.
+    fn dismiss_notice(&self) {
+        let shown = self.desk().get_notice().to_string();
+        self.dismissed.borrow_mut().push(shown);
+        self.show_notice();
+        self.change(|m| {
+            m.dismiss_settings_problem();
+            Ok(())
+        });
     }
 
     /// Takes a new state from the mixer thread. False when there is none.
@@ -142,6 +234,9 @@ impl Inner {
             return false;
         };
         *self.state.borrow_mut() = Some(state);
+        // The engine only hands out states that include every change so far.
+        *self.pending.borrow_mut() = Pending::default();
+        self.desk().set_ready(true);
         self.refresh();
         true
     }
@@ -153,11 +248,16 @@ impl Inner {
         let snapshot = &state.snapshot;
         let mic = &snapshot.mic;
         let desk = self.desk();
+        let pending = &*self.pending.borrow();
+        let problem = view::mic_problem(mic, pending);
+        let switch = view::switch(mic.is_on, !problem.is_empty(), pending.mic);
         desk.set_mic(view::mic(mic));
-        desk.set_mic_on(mic.is_on);
-        desk.set_mic_advice(view::mic_advice(mic).into());
-        let input = mic.input.as_ref().map(|i| i.label.as_str());
-        desk.set_mic_input(input.unwrap_or("No microphone").into());
+        desk.set_mic_on(switch.is_lit);
+        desk.set_mic_armed(switch.is_armed);
+        desk.set_mic_stopping(pending.mic == Some(false));
+        desk.set_mic_problem(problem.into());
+        desk.set_mic_advice(view::mic_advice(mic, pending).into());
+        desk.set_mic_input(view::mic_input(mic).into());
 
         sync(&self.lists.presets, view::presets(state));
         sync(&self.lists.models, view::models(state));
@@ -173,7 +273,11 @@ impl Inner {
         desk.set_room_button_enabled(enabled);
         desk.set_room_note(note.into());
 
-        desk.set_apps_on(snapshot.apps_on && snapshot.apps_problem.is_none());
+        let has_problem = snapshot.apps_problem.is_some();
+        let switch = view::switch(snapshot.apps_on, has_problem, pending.apps);
+        desk.set_apps_on(switch.is_lit);
+        desk.set_apps_armed(switch.is_armed);
+        desk.set_apps_can_retry(snapshot.apps_on && has_problem && pending.apps.is_none());
         desk.set_apps_problem(snapshot.apps_problem.as_deref().unwrap_or_default().into());
         desk.set_output(view::output(snapshot).into());
         let apps = view::apps(snapshot);
@@ -188,21 +292,16 @@ impl Inner {
         desk.set_adjusting(adjusting);
         sync(&self.lists.knobs, view::knobs(config));
 
-        desk.set_delay(view::delay(mic.strip.stats).into());
+        desk.set_delay(view::delay(mic, pending).into());
         desk.set_app_delay(view::app_delay(snapshot).into());
-        let problem = snapshot.settings_problem.as_ref();
-        let notice = state.refusal.as_ref().or(problem);
-        desk.set_notice(notice.map(String::as_str).unwrap_or_default().into());
+        self.show_notice();
     }
 
     /// The lists behind the two pickers. Rebuilt only when a device came or
     /// went, so an open list keeps its place.
     fn list_devices(&self) {
-        let (mics, outputs) = self.read(|state| {
-            let inputs = state.snapshot.mic.inputs.iter();
-            let mics: Vec<String> = inputs.map(|i| i.label.clone()).collect();
-            (mics, view::outputs(&state.snapshot))
-        });
+        let lists = self.read(|s| (view::mics(&s.snapshot.mic), view::outputs(&s.snapshot)));
+        let Some((mics, outputs)) = lists else { return };
         let desk = self.desk();
         let differs = |shown: ModelRc<slint::SharedString>, names: &[String]| {
             !shown.iter().eq(names.iter().map(String::as_str))
@@ -217,7 +316,12 @@ impl Inner {
 
     /// Moves the meters. A meter at rest sets nothing, so nothing is redrawn.
     fn move_meters(&self) {
-        let levels = self.engine.borrow().levels();
+        let is_busy = self.engine.borrow_mut().waited() > BUSY;
+        let direct = self.read(|s| is_busy.then(|| view::levels(&s.snapshot)));
+        let levels: Levels = match direct.flatten() {
+            Some(levels) => levels,
+            None => self.engine.borrow().levels(),
+        };
         let mic = self.mic_needle.get().moved(levels.mic);
         self.mic_needle.set(mic);
         self.desk().set_mic_level(mic.position());
@@ -229,6 +333,7 @@ impl Inner {
             *needle = needle.moved(level);
         }
         let shown = self.read(|s| s.snapshot.apps.iter().map(|a| a.number).collect::<Vec<_>>());
+        let shown = shown.unwrap_or_default();
         for (row, number) in shown.iter().enumerate() {
             let position = needles.get(number).copied().unwrap_or_default().position();
             let rows = &self.lists.app_levels;
@@ -243,6 +348,7 @@ impl Inner {
         if self.pull() {
             self.list_devices();
         }
+        self.show_notice();
         self.move_meters();
     }
 
@@ -258,15 +364,14 @@ impl Inner {
             return;
         }
         let desk = self.desk();
-        if !self.engine.borrow().is_alive() {
-            desk.set_notice(CRASHED.into());
-        }
-        let (count, failures) = self.read(|state| {
-            let failures = state.snapshot.mic.strip.noise_failures;
-            (view::dropout_count(&state.snapshot), failures)
+        let dropouts = self.read(|state| {
+            let strip = &state.snapshot.mic.strip;
+            let failures = strip.noise_failures;
+            let misses_blocks = failures > self.noise_failures_seen.replace(failures);
+            let count = view::dropout_count(&state.snapshot);
+            view::dropouts(count, misses_blocks, strip.noise_problem.as_deref())
         });
-        let is_late = failures > self.noise_failures_seen.replace(failures);
-        desk.set_dropouts(view::dropouts(count, is_late).into());
+        desk.set_dropouts(dropouts.unwrap_or_default().into());
         desk.set_cpu(view::cpu(self.cpu.borrow_mut().sample()).into());
     }
 
@@ -294,6 +399,8 @@ impl DeskWindow {
             window: MixerWindow::new()?,
             engine: RefCell::new(engine),
             state: RefCell::default(),
+            pending: RefCell::default(),
+            dismissed: RefCell::default(),
             lists: Lists::default(),
             selected: Cell::new(view::MIC_KEY),
             mic_needle: Cell::default(),
@@ -385,6 +492,12 @@ impl DeskWindow {
         true
     }
 
+    /// The message in the bar above the effects. Empty when there is none.
+    #[must_use]
+    pub fn notice(&self) -> String {
+        self.0.desk().get_notice().into()
+    }
+
     /// True while the meters are being updated.
     #[must_use]
     pub fn are_meters_running(&self) -> bool {
@@ -430,26 +543,28 @@ impl DeskWindow {
                 inner.edit(inner.selected.get(), |c| c.turned(knob, to));
             }
         });
-        // After a problem, pressing again means try again.
         on!(on_toggle_apps, |inner| {
-            let to = inner.read(|s| !s.snapshot.apps_on || s.snapshot.apps_problem.is_some());
-            inner.change(move |m| {
-                m.set_apps_on(to);
-                Ok(())
-            });
+            let pending = inner.pending.borrow().apps;
+            let to = inner.read(|s| view::pressed(s.snapshot.apps_on, pending));
+            to.into_iter().for_each(|to| inner.turn_apps(to));
+        });
+        // Turning on what is on tries again.
+        on!(on_retry_apps, |inner| {
+            let is_on = inner.read(|s| s.snapshot.apps_on) == Some(true);
+            if is_on && inner.pending.borrow().apps.is_none() {
+                inner.turn_apps(true);
+            }
         });
         on!(on_choose_output, |inner, row| {
-            let target = inner.read(|s| output_at(s, row));
-            inner.change(move |m| {
-                let done = target.is_some_and(|t| m.set_output(t));
-                done.then_some(())
-                    .ok_or("That output cannot be used for apps.".into())
-            });
+            if let Some(target) = inner.read(|s| output_at(s, row)) {
+                inner.change(move |m| {
+                    let done = target.is_some_and(|t| m.set_output(t));
+                    done.then_some(())
+                        .ok_or("That output cannot be used for apps.".into())
+                });
+            }
         });
-        on!(on_dismiss_notice, |inner| inner.change(|m| {
-            m.dismiss_settings_problem();
-            Ok(())
-        }));
+        on!(on_dismiss_notice, |inner| inner.dismiss_notice());
     }
 
     fn connect_mic(&self) {
@@ -475,26 +590,20 @@ impl DeskWindow {
                 })
             };
         }
-        // After a problem, pressing again means try again.
         on!(on_toggle_mic, |inner| {
-            let to = inner.read(|s| {
-                let mic = &s.snapshot.mic;
-                !mic.is_on || matches!(mic.strip.condition, Condition::Problem(_))
-            });
-            inner.change(move |m| {
-                m.set_mic_on(to);
-                Ok(())
-            });
+            let pending = inner.pending.borrow().mic;
+            let to = inner.read(|s| view::pressed(s.snapshot.mic.is_on, pending));
+            to.into_iter().for_each(|to| inner.turn_mic(to));
+        });
+        // Turning on what is on tries again.
+        on!(on_retry_mic, |inner| {
+            let is_on = inner.read(|s| s.snapshot.mic.is_on) == Some(true);
+            if is_on && inner.pending.borrow().mic.is_none() {
+                inner.turn_mic(true);
+            }
         });
         on!(on_choose_mic, |inner, row| {
-            let input = inner.read(|s| {
-                s.snapshot
-                    .mic
-                    .inputs
-                    .get(usize::try_from(row).ok()?)
-                    .cloned()
-            });
-            if input.is_some() {
+            if let Some(input) = inner.read(|s| input_at(s, row)).flatten() {
                 inner.change(move |m| {
                     m.choose_mic(input);
                     Ok(())
@@ -502,7 +611,7 @@ impl DeskWindow {
             }
         });
         on!(on_choose_preset, |inner, row| {
-            if let Some(preset) = at(&Preset::ALL, row) {
+            if let Some(preset) = at(&Preset::ALL, row).filter(|_| inner.is_ready()) {
                 inner.change(move |m| {
                     let done = m.apply_preset(preset);
                     done.then_some(())
@@ -511,7 +620,7 @@ impl DeskWindow {
             }
         });
         on!(on_choose_model, |inner, row| {
-            if let Some(model) = at(&inner.read(view::offered), row) {
+            if let Some(model) = inner.read(view::offered).and_then(|m| at(&m, row)) {
                 noise!(inner, noise => model = model);
             }
         });
@@ -532,7 +641,9 @@ impl DeskWindow {
             on_set_model_amount,
             |inner, to| noise!(inner, noise => model_amount = to)
         );
-        on!(on_sample_room, |inner| inner.change(Mixer::sample_room));
+        on!(on_sample_room, |inner| if inner.is_ready() {
+            inner.change(Mixer::sample_room);
+        });
     }
 
     fn connect_window(&self) {

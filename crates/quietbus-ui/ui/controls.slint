@@ -39,6 +39,8 @@ export component LampButton {
     in property <bool> on;
     in property <bool> is-switch: true;
     in property <bool> solid;
+    // Switched on but not working: an outline instead of a lit lamp.
+    in property <bool> armed;
     in property <bool> enabled: true;
     in property <color> lamp: Theme.lamp;
     in property <color> lit-text: Theme.ink;
@@ -53,13 +55,13 @@ export component LampButton {
     accessible-role: button;
     accessible-label: root.hint == "" ? root.text : root.hint;
     accessible-checkable: root.is-switch;
-    accessible-checked: root.on;
+    accessible-checked: root.on || root.armed;
     accessible-enabled: root.enabled;
     accessible-action-default => { root.pressed(); }
     Rectangle {
         border-radius: 3px;
-        border-width: press.focused ? 2px : 0px;
-        border-color: Theme.chalk;
+        border-width: press.focused || root.armed ? 2px : 0px;
+        border-color: press.focused ? Theme.chalk : root.lamp;
         background: root.filled ? root.lamp : press.over ? Theme.key-over : Theme.key;
         opacity: root.enabled ? 1 : 0.55;
         label := Label {

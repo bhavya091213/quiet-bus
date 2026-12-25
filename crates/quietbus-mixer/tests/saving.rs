@@ -78,13 +78,20 @@ fn the_last_real_default_mic_survives_a_restart() {
 fn a_damaged_file_is_kept_aside_and_the_mixer_starts_fresh() {
     let folder = new_folder();
     let file = folder.join("settings.json");
-    for damaged in ["", "{ \"version\": 1, \"settings\": { \"mic_on\"", "[]"] {
+    let copies = [
+        ("settings.damaged.json", ""),
+        (
+            "settings.damaged-2.json",
+            "{ \"version\": 1, \"settings\": { \"mic_on\"",
+        ),
+        ("settings.damaged-3.json", "[]"),
+    ];
+    for (name, damaged) in copies {
         fs::write(&file, damaged).unwrap();
         let (mut mixer, _) = saving_mixer(&Computer::new(), &folder);
         let problem = mixer.snapshot().settings_problem.unwrap();
         assert!(problem.contains("damaged"), "{problem}");
-        let kept = fs::read_to_string(folder.join("settings.damaged.json"));
-        assert_eq!(kept.unwrap(), damaged);
+        assert!(problem.contains(name), "{problem}");
         mixer.dismiss_settings_problem();
         assert_eq!(mixer.snapshot().settings_problem, None);
 
@@ -92,6 +99,24 @@ fn a_damaged_file_is_kept_aside_and_the_mixer_starts_fresh() {
         drop(mixer);
         assert!(Store::in_folder(&folder).load().config.mic_on);
     }
+    for (name, damaged) in copies {
+        assert_eq!(fs::read_to_string(folder.join(name)).unwrap(), damaged);
+    }
+}
+
+#[test]
+fn nothing_opens_before_the_first_tick() {
+    let folder = new_folder();
+    let computer = Computer::new();
+    saving_mixer(&computer, &folder).0.set_mic_on(true);
+    let store = Some(Store::in_folder(&folder));
+    let noise = std::sync::Arc::new(quietbus_mixer::NoNoiseRemoval);
+    let mut mixer = quietbus_mixer::Mixer::new(Box::new(computer.clone()), noise, store);
+    let mic = mixer.snapshot().mic;
+    assert!(mic.is_on && !mic.inputs.is_empty());
+    assert!(computer.open().is_empty());
+    mixer.tick();
+    assert_eq!(computer.open().len(), 1);
 }
 
 #[test]

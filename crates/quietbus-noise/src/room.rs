@@ -11,7 +11,7 @@ use crate::status::{sentence, Status};
 /// Long enough to notice someone speaking.
 const LISTEN_FOR: Duration = Duration::from_secs(4);
 
-const NOT_RUNNING: &str = "Turn on your mic and room noise removal first.";
+const NOT_RUNNING: &str = "Turn on Send my mic and Fan and hum first.";
 const RESTARTED: &str = "The mic restarted while listening. Sample the room again.";
 const UNUSABLE: &str = "The saved room sample does not fit this mic. Sample the room again.";
 

@@ -1,6 +1,9 @@
 //! Draws the window with made-up audio into a PNG file, without a screen.
 //!
-//! `cargo run -p quietbus-ui --example screenshot -- target/mixer.png [about]`
+//! `cargo run -p quietbus-ui --example screenshot -- target/mixer.png [scene]`
+//!
+//! Scenes: `first`, `about`, `off`, `busy` (Mute and mic off were pressed while
+//! a driver hangs) and `starting`.
 
 use std::error::Error;
 use std::sync::Arc;
@@ -13,6 +16,7 @@ use quietbus_ui::fake::{FakeNoise, FakePlatform};
 use quietbus_ui::meter::ruler_position;
 use quietbus_ui::strip::{Controls, Effect};
 use quietbus_ui::DeskWindow;
+use slint::platform::{PointerEventButton, WindowEvent};
 
 #[path = "../tests/headless/mod.rs"]
 mod headless;
@@ -24,7 +28,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let platform = FakePlatform::default();
     let fake = platform.clone();
     let noise = Arc::new(FakeNoise::default());
+    let scene = arguments.next();
+    let is_starting = scene.as_deref() == Some("starting");
     let desk = DeskWindow::new(Engine::start(move || {
+        if is_starting {
+            std::thread::sleep(Duration::from_secs(4));
+        }
         let mut mixer = Mixer::new(Box::new(fake), noise, None);
         let mut mic = mixer.snapshot().mic.strip.config;
         mic.noise = DenoiseSettings {
@@ -39,7 +48,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         mixer.change_strip(&StripId::App(apps[2].id.clone()), muted);
         mixer
     })?)?;
-    let scene = arguments.next();
     if scene.as_deref() != Some("first") {
         desk.with_mixer(|mixer| {
             mixer.set_mic_on(true);
@@ -59,8 +67,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => {}
     }
     desk.show()?;
-    if !desk.settle() {
+    if !is_starting && !desk.settle() {
         return Err("the mixer is stuck".into());
+    }
+    if scene.as_deref() == Some("busy") {
+        desk.with_mixer(|_| std::thread::sleep(Duration::from_secs(4)));
+        // "Send my mic", then the mute buttons of the mic and the first app.
+        for (x, y) in [(316.0, 27.0), (332.0, 118.0), (944.0, 68.0)] {
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            let window = desk.window();
+            window.dispatch_event_with_result(WindowEvent::PointerPressed { position, button })?;
+            window.dispatch_event_with_result(WindowEvent::PointerReleased { position, button })?;
+        }
     }
     for _ in 0..110 {
         platform.step();

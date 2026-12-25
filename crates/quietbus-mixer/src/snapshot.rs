@@ -3,6 +3,7 @@
 use quietbus_core::platform::{AppId, Device, OutputTarget, StreamStats};
 
 use crate::config::{MicInput, StripConfig};
+use crate::line::StripLine;
 use crate::noise::Preset;
 
 /// What a strip is doing, in words for the user.
@@ -14,6 +15,8 @@ pub enum Condition {
     Starting,
     /// Audio flows.
     Running,
+    /// The app is mixed and plays plain silence, as many do between sounds.
+    Silent,
     /// Not working, and what to do about it.
     Problem(String),
 }
@@ -27,6 +30,8 @@ pub struct StripSnapshot {
     pub condition: Condition,
     /// Recent peak as a linear sample value; 1.0 is full scale.
     pub level: f32,
+    /// Reaches the strip's audio while the mixer is busy.
+    pub line: StripLine,
     /// Delay and dropouts, while a stream is open.
     pub stats: Option<StreamStats>,
     /// Delay of the chosen noise model, in frames at 48 kHz. `None` when it
