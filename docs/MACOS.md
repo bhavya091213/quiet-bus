@@ -46,9 +46,18 @@ What made it slow, and what changed:
 There are no intrinsics. Fused multiply-add in the filters was tried and
 dropped: it cost more in stereo, a little less in mono, and was no more accurate.
 
-The sound is the same: `tests/same_sound.rs` holds steady settings to a
-difference of -115 dB. After a settings change the limit is -95 dB (-72 dB at
-96 kHz), because the old filters left rounding noise that is now gone.
+The sound is close to the old strip, not identical.
+`crates/quietbus-dsp/tests/same_sound.rs` checks the settings picked by hand in
+that file at 16, 48, 96 and 192 kHz. It allows this difference, as error level
+against signal level:
+
+- steady settings: -115 dB, from the short log and power formulas
+- changing settings: -95 dB, but -72 dB at 96 kHz and -60 dB at 192 kHz
+
+These are not limits for every setting. Random settings have wider limits, in
+`tests/random_settings`, and none for the worst case at 192 kHz. Changes are allowed more because the old filters were
+noisier there: a band moved back to 0 dB kept adding its own rounding noise for
+good, and now it goes silent.
 
 An earlier version without click-free changes took 0.11% of one core for stereo
 filters and limiter, and 0.24% with every effect. **Measure** the current share
