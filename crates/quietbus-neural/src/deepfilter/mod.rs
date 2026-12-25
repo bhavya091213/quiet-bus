@@ -10,14 +10,13 @@ use quietbus_core::denoise::ComputeTarget;
 use realfft::num_complex::Complex32;
 
 use crate::frame::{FrameModel, ModelError, HOP};
+use crate::silence::SilenceGate;
 use crate::stft::{Spectrum, BINS, WINDOW};
 use features::Features;
 use network::{Network, Prediction, TractNetwork, DF_BINS, DF_ORDER};
 
 /// Frames the network hears before it answers for one.
 const LOOKAHEAD: usize = 2;
-/// Mean power below which a hop counts as silence, about -70 dBFS.
-const SILENCE: f32 = 1.0e-7;
 const SILENT_HOPS: usize = 5;
 
 /// Much cleaner than RNNoise, with about twice the delay.
@@ -29,7 +28,7 @@ pub struct DeepFilterNet3 {
     /// Noisy spectra, oldest first.
     history: [Vec<Complex32>; DF_ORDER],
     clean: Vec<Complex32>,
-    silent_hops: usize,
+    silence: SilenceGate,
 }
 
 impl DeepFilterNet3 {
@@ -47,7 +46,7 @@ impl DeepFilterNet3 {
             prediction: Prediction::default(),
             history: std::array::from_fn(|_| vec![Complex32::default(); BINS]),
             clean: vec![Complex32::default(); BINS],
-            silent_hops: 0,
+            silence: SilenceGate::new(SILENT_HOPS),
         })
     }
 
@@ -76,17 +75,12 @@ impl DeepFilterNet3 {
 
 impl FrameModel for DeepFilterNet3 {
     fn process(&mut self, input: &[f32; HOP], output: &mut [f32; HOP]) -> Result<(), ModelError> {
-        let power = input.iter().map(|s| s * s).sum::<f32>() / HOP as f32;
-        self.silent_hops = if power < SILENCE {
-            self.silent_hops + 1
-        } else {
-            0
-        };
+        let resting = self.silence.may_rest(input);
         self.history.rotate_left(1);
         let newest = &mut self.history[DF_ORDER - 1];
         self.spectrum.analyse(input, newest)?;
         newest.iter_mut().for_each(|bin| *bin /= WINDOW as f32);
-        if self.silent_hops > SILENT_HOPS {
+        if resting {
             self.clean.fill(Complex32::default());
         } else {
             self.features.update(newest);
@@ -107,7 +101,7 @@ impl FrameModel for DeepFilterNet3 {
         self.history
             .iter_mut()
             .for_each(|h| h.fill(Complex32::default()));
-        self.silent_hops = 0;
+        self.silence = SilenceGate::new(SILENT_HOPS);
         Ok(())
     }
 

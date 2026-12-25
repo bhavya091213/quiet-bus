@@ -26,7 +26,7 @@ section replaces any earlier Off/Instant/Light/Strong wording in a task.
 | Room profile (own code, called "Instant") | MIT | no look-ahead | **measure** |
 | [RNNoise](https://github.com/xiph/rnnoise) | BSD-3 | about 20 ms | lowest neural cost |
 | [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) | MIT or Apache-2.0 | about 40 ms | medium |
-| [DPDFNet-2 48 kHz HR](https://github.com/ceva-ip/DPDFNet) | Apache-2.0 | about 60 ms | 2.42 GMAC, about 11 times DeepFilterNet3 here |
+| [DPDFNet-2 48 kHz HR](https://github.com/ceva-ip/DPDFNet), **left out for now** | Apache-2.0 | about 60 ms | 2.42 GMAC, about 11 times DeepFilterNet3 here |
 | DPDFNet-8 48 kHz HR, **left out** | Apache-2.0 | about 60 ms | 7.17 GMAC, too slow here |
 
 `quietbus-neural` must ship every neural row behind one `Denoiser`
@@ -55,13 +55,59 @@ DPDFNet-8 needs more than 10 ms per frame, so it is left out. The runtime is the
 limit: onnxruntime took 5.0 ms (1.9 ms for DPDFNet-2), also on the busy machine.
 Repeat this on an idle one before a final decision.
 
+### DPDFNet-2 misses its deadlines
+
+`build` returns `Unsupported` for DPDFNet-2. The code, weights and tests stay, and
+`NeuralDenoiser::new` still runs it for measurements. A failed block plays the raw
+mic, so the listener would hear the noise come and go.
+
+Share of failed blocks, 128 frames at device pace for 10 s, two runs each, from
+`cargo run --release -p quietbus-neural --example worker_cpu -- <deadline in ms>`.
+Apple M5 Max on mains power, **busy machine** (load average 49 to 93):
+
+| Model | 5 ms deadline | 20 ms deadline |
+|---|---|---|
+| RNNoise | 0.03%, 0% | 0.08%, 0.03% |
+| DeepFilterNet3 | 0%, 1.17% | 0%, 0.03% |
+| DPDFNet-2 | 95.9%, 97.0% | 91.9%, 98.6% |
+
+- An earlier review with 20 s runs at a load average of 135 to 265 saw 58% to 75%
+  at 5 ms and 86% to 99% at 20 ms.
+- **No idle figure exists yet.** The likely cause here is the fight for CPU cores.
+  In the same worker, a stand-in that sleeps 4.5 ms per frame failed 0% to 1.3% of
+  blocks, and one that computes for 4.5 ms failed 3% to 65%.
+- An idle machine may pass, but 15 million cycles are about 4.7 ms on a 3.2 GHz core,
+  so a slower Mac has little margin at 5 ms.
+- To offer it again: run the command above on an idle machine, record the result
+  here, and choose the default deadline from it.
+- The worker still processes late frames instead of skipping them. Skipping resets
+  the model, which costs its whole delay again: 30 ms for DeepFilterNet3. Working
+  off a full queue of 8 frames costs it about 6 ms of CPU. Look at this again
+  together with a slow model.
+
+### Silence
+
+DeepFilterNet3 and DPDFNet-2 stop their networks after five silent frames (below
+about -70 dBFS), once the last sound has left the model. DPDFNet-2 then needs about
+0.13 million instructions per frame instead of 33 million (`clean_file` on 20 s of
+zeros minus a one-frame run, same method as above).
+
+The network's memory is kept, not reset, so speech after a pause sounds as if there
+had been no pause. Without this, DPDFNet-2 removed most of an artificial voice after
+5 s of silence: 36 dB less than at the start.
+
 Both match the official streaming code on the same input: the largest difference
 is 1.2e-6 for DPDFNet-2 and 5.2e-7 for DPDFNet-8, where full scale is 1.
 `crates/quietbus-neural/reference/official.py` runs the official side.
 
 ### Core ML on Apple silicon: first measurements
 
-Nothing here ships yet: `Accelerator` still runs on the CPU, and says so.
+**Decision: no accelerator for these models yet.** `Accelerator` and `Auto` run on the
+CPU, and `NeuralDenoiser::compute` says so; the UI must show that value. The figures
+below come from Python and Swift probes. Worker deadlines, fallback and load time are
+untested. A Core ML backend is separate work and starts with a side-by-side
+measurement against tract in Rust.
+
 `reference/to_coreml.py` in `quietbus-neural` converts the official files, one frame
 per call. Apple M5 Max, macOS 27.2, **busy machine** (load average 110 to 230), 200
 frames back to back with `reference/coreml_probe.py`. Times are per 10 ms frame and

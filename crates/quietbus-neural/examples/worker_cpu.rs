@@ -1,34 +1,56 @@
 //! Measures the CPU use of a whole denoiser, worker thread included, while the
 //! device is stopped and while it plays. Opens no audio device; takes a minute.
-//! Run with `cargo run --release -p quietbus-neural --example worker_cpu`.
+//! Run with `cargo run --release -p quietbus-neural --example worker_cpu`. An
+//! argument sets another deadline in milliseconds.
 #![allow(unsafe_code)] // Needed only to read the process's CPU time.
 
 #[cfg(unix)]
 mod measure {
     use std::time::{Duration, Instant};
 
-    use quietbus_core::denoise::{Denoiser, NeuralModel};
-    use quietbus_neural::{build, NeuralDenoiser, NeuralOptions};
+    use quietbus_core::denoise::{ComputeTarget, Denoiser};
+    use quietbus_neural::{
+        DeepFilterNet3, DpdfNet, FrameModel, ModelError, NeuralDenoiser, NeuralOptions, RnNoise,
+    };
 
     const PERIOD: Duration = Duration::from_secs(10);
     const BLOCK: usize = 128;
     const RATE: f64 = 48_000.0;
+    const BLOCKS: usize = (PERIOD.as_secs() as f64 * RATE) as usize / BLOCK;
+
+    type Load = fn() -> Result<Box<dyn FrameModel>, ModelError>;
+
+    /// Not through `build`, which leaves out the models that fail here.
+    const MODELS: [(&str, Load); 3] = [
+        ("RNNoise", || Ok(Box::new(RnNoise::new()))),
+        ("DeepFilterNet3", || {
+            Ok(Box::new(DeepFilterNet3::new(ComputeTarget::Cpu)?))
+        }),
+        ("DPDFNet-2", || {
+            Ok(Box::new(DpdfNet::two_blocks(ComputeTarget::Cpu)?))
+        }),
+    ];
 
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+        let deadline_ms = match std::env::args().nth(1) {
+            Some(text) => text.parse()?,
+            None => NeuralOptions::default().deadline_ms,
+        };
+        println!("deadline {deadline_ms} ms, {BLOCKS} blocks each");
         report("playing, no denoiser", || play(None))?;
-        for model in [
-            NeuralModel::RnNoise,
-            NeuralModel::DeepFilterNet3,
-            NeuralModel::DpdfNet2,
-        ] {
-            let mut denoiser = build(model, NeuralOptions::default())?;
+        for (name, load) in MODELS {
+            let options = NeuralOptions {
+                deadline_ms,
+                ..NeuralOptions::default()
+            };
+            let mut denoiser = NeuralDenoiser::new(Box::new(load), options)?;
             // Lets the worker notice that nothing arrives.
             std::thread::sleep(Duration::from_secs(1));
-            report(&format!("{model:?}, stopped"), || {
+            report(&format!("{name}, stopped"), || {
                 std::thread::sleep(PERIOD);
                 0
             })?;
-            report(&format!("{model:?}, playing"), || play(Some(&mut denoiser)))?;
+            report(&format!("{name}, playing"), || play(Some(&mut denoiser)))?;
         }
         Ok(())
     }
@@ -41,7 +63,8 @@ mod measure {
         let switches = (after.1 - before.1) as f64 / wall;
         println!(
             "{name}: {share:.2}% of one core, {switches:.0} context switches/s, \
-             {failed} failed blocks"
+             {:.2}% of blocks failed",
+            failed as f64 / BLOCKS as f64 * 100.0
         );
         Ok(())
     }
@@ -51,7 +74,7 @@ mod measure {
         let started = Instant::now();
         let (mut seed, mut failed) = (1_u32, 0);
         let mut output = [0.0; BLOCK];
-        for block in 1..=(PERIOD.as_secs_f64() * RATE) as usize / BLOCK {
+        for block in 1..=BLOCKS {
             let input: [f32; BLOCK] =
                 std::array::from_fn(|n| sample((block * BLOCK + n) as f64, &mut seed));
             if let Some(denoiser) = &mut denoiser {

@@ -1,7 +1,7 @@
 //! DPDFNet-2 at 48 kHz: DeepFilterNet2 with extra recurrent layers.
 //!
-//! DPDFNet-8 has the same interface but is too slow on this runtime; see
-//! `docs/DECISIONS.md`.
+//! [`build`](crate::build) offers neither this nor DPDFNet-8, which has the same
+//! interface: both are too slow on this runtime. See `docs/DECISIONS.md`.
 //!
 //! The official file takes one frame at a time. It contains the features, the
 //! gains and the filter, so only the Fourier transform is left to do here. See
@@ -15,6 +15,7 @@ use tract_onnx::pb::ModelProto;
 use tract_onnx::prelude::*;
 
 use crate::frame::{FrameModel, ModelError, HOP};
+use crate::silence::SilenceGate;
 use crate::stft::{Spectrum, BINS, WINDOW};
 
 /// Two frames of look-ahead in the encoder and two in the filter.
@@ -30,6 +31,7 @@ pub struct DpdfNet {
     memory: TValue,
     spectrum: Spectrum,
     bins: Vec<Complex32>,
+    silence: SilenceGate,
 }
 
 impl DpdfNet {
@@ -58,6 +60,7 @@ impl DpdfNet {
             fresh,
             spectrum: Spectrum::new(),
             bins: vec![Complex32::default(); BINS],
+            silence: SilenceGate::new(LOOKAHEAD + 1),
         })
     }
 }
@@ -81,6 +84,12 @@ fn first_memory(proto: &ModelProto) -> Result<Tensor, ModelError> {
 impl FrameModel for DpdfNet {
     fn process(&mut self, input: &[f32; HOP], output: &mut [f32; HOP]) -> Result<(), ModelError> {
         self.spectrum.analyse(input, &mut self.bins)?;
+        if self.silence.may_rest(input) {
+            // The memory stays as it is. If the network kept listening, its running
+            // averages would sink and it would take the next speech for noise.
+            self.bins.fill(Complex32::default());
+            return self.spectrum.synthesise(&mut self.bins, output);
+        }
         let parts: Vec<f32> = self.bins.iter().flat_map(|bin| [bin.re, bin.im]).collect();
         let noisy = Tensor::from_shape(&[1, 1, BINS, 2], &parts)?;
         // Not through a kept state: tract would carry the memory of the layers
@@ -104,6 +113,37 @@ impl FrameModel for DpdfNet {
     fn reset(&mut self) -> Result<(), ModelError> {
         self.memory = self.fresh.clone();
         self.spectrum = Spectrum::new();
+        self.silence = SilenceGate::new(LOOKAHEAD + 1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_silence_stops_the_network_and_keeps_its_memory() {
+        let mut model = DpdfNet::two_blocks(ComputeTarget::Cpu).unwrap();
+        let mut output = [0.0; HOP];
+        let loud = std::array::from_fn(|n| (n as f32 * 0.1).sin() * 0.1);
+        for _ in 0..20 {
+            model.process(&loud, &mut output).unwrap();
+        }
+        // The look-ahead still holds sound, so the network has to finish it.
+        let memory = |model: &DpdfNet| model.memory.as_slice::<f32>().unwrap().to_vec();
+        for hop in 0..model.delay_hops() {
+            let before = memory(&model);
+            model.process(&[0.0; HOP], &mut output).unwrap();
+            assert!(memory(&model) != before, "stopped too early, at hop {hop}");
+        }
+        let kept = memory(&model);
+        for _ in 0..20 {
+            model.process(&[0.0; HOP], &mut output).unwrap();
+        }
+        assert!(memory(&model) == kept, "the network ran on silence");
+        assert_eq!(output, [0.0; HOP]);
+        model.process(&loud, &mut output).unwrap();
+        assert!(memory(&model) != kept, "the network stayed off");
     }
 }

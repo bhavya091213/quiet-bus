@@ -11,6 +11,7 @@ mod dpdfnet;
 mod frame;
 mod resample;
 mod rnnoise;
+mod silence;
 mod stft;
 mod worker;
 
@@ -42,7 +43,9 @@ pub struct NeuralOptions {
     /// Time the worker gets for one 10 ms frame, on top of `max_block`. Longer
     /// is safer on a busy machine and adds the same amount of delay.
     pub deadline_ms: f32,
-    /// Where to run the model.
+    /// Where to run the model. No model has an accelerated version yet, so every
+    /// target runs on the CPU. Show [`NeuralDenoiser::compute`] to the user, not
+    /// this wish.
     pub compute: ComputeTarget,
     /// Runs first on the worker thread, so that a backend can raise its priority
     /// or join the device's audio workgroup. The guard it returns is dropped on
@@ -93,6 +96,9 @@ impl std::error::Error for NeuralError {}
 
 /// Loads a model and starts its worker. Slow: never call it on an audio thread.
 ///
+/// DPDFNet-2 and DPDFNet-8 are [`NeuralError::Unsupported`]: they miss too many
+/// deadlines. To measure [`DpdfNet`], pass it to [`NeuralDenoiser::new`].
+///
 /// # Errors
 /// Returns an error when the model is not available or cannot start.
 pub fn build(model: NeuralModel, options: NeuralOptions) -> Result<NeuralDenoiser, NeuralError> {
@@ -100,7 +106,6 @@ pub fn build(model: NeuralModel, options: NeuralOptions) -> Result<NeuralDenoise
     let load: ModelLoader = match model {
         NeuralModel::RnNoise => Box::new(|| Ok(Box::new(RnNoise::new()))),
         NeuralModel::DeepFilterNet3 => Box::new(move || Ok(Box::new(DeepFilterNet3::new(target)?))),
-        NeuralModel::DpdfNet2 => Box::new(move || Ok(Box::new(DpdfNet::two_blocks(target)?))),
         other => return Err(NeuralError::Unsupported(other)),
     };
     NeuralDenoiser::new(load, options)

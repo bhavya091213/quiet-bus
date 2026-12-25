@@ -4,7 +4,10 @@
 use std::time::Duration;
 
 use quietbus_core::denoise::{ComputeTarget, Denoiser, NeuralModel};
-use quietbus_neural::{build, DeepFilterNet3, DpdfNet, FrameModel, NeuralOptions, RnNoise, HOP};
+use quietbus_neural::{
+    build, DeepFilterNet3, DpdfNet, FrameModel, ModelError, NeuralDenoiser, NeuralOptions, RnNoise,
+    HOP,
+};
 
 const SECOND: usize = 48_000;
 
@@ -150,13 +153,53 @@ fn works_in_real_time_through_the_worker() {
     }
 }
 
-/// No pacing here: on a busy machine this model can fall behind for a while.
+/// `build` leaves DPDFNet-2 out, because it misses deadlines; see
+/// `docs/DECISIONS.md`. No pacing here, for the same reason.
 #[test]
 fn dpdfnet_loads_through_the_worker_and_reports_its_delay() {
-    let denoiser = build(NeuralModel::DpdfNet2, NeuralOptions::default()).unwrap();
+    let load = || -> Result<Box<dyn FrameModel>, ModelError> {
+        Ok(Box::new(DpdfNet::two_blocks(ComputeTarget::Cpu)?))
+    };
+    let denoiser = NeuralDenoiser::new(Box::new(load), NeuralOptions::default()).unwrap();
     assert_eq!(denoiser.compute(), ComputeTarget::Cpu);
     // Five hops in the model, one to fill a hop, one block and the 5 ms deadline.
     assert_eq!(denoiser.latency_frames(), 6 * HOP + 128 + 240);
+}
+
+/// No accelerator exists yet, so nobody may be told that one is in use.
+#[test]
+fn asking_for_an_accelerator_reports_the_cpu() {
+    for model in [NeuralModel::RnNoise, NeuralModel::DeepFilterNet3] {
+        let options = NeuralOptions {
+            compute: ComputeTarget::Accelerator,
+            ..NeuralOptions::default()
+        };
+        let denoiser = build(model, options).unwrap();
+        assert_eq!(denoiser.compute(), ComputeTarget::Cpu, "{model:?}");
+    }
+}
+
+/// Models may stop their network during silence. Speech after it has to sound as
+/// if there had been no pause. The first round is no yardstick: DPDFNet-2 treats
+/// this artificial voice differently once it knows it.
+#[test]
+fn speech_after_a_long_silence_comes_through() {
+    let speech = voice(2 * SECOND);
+    let silence = vec![0.0; 5 * SECOND];
+    let paused = [speech.as_slice(), &silence, &speech].concat();
+    let unbroken = [speech.as_slice(), &speech].concat();
+    for (name, mut model) in models() {
+        let delay = model.delay_hops() * HOP;
+        let output = run(model.as_mut(), &paused);
+        // Well after the first speech has left the model.
+        let quiet = &output[3 * SECOND..7 * SECOND];
+        assert!(quiet.iter().all(|s| s.abs() < 1.0e-3), "{name} not quiet");
+        let after_pause = level_db(&output[7 * SECOND + delay..]);
+        model.reset().unwrap();
+        let without = level_db(&run(model.as_mut(), &unbroken)[2 * SECOND + delay..]);
+        println!("{name}: {after_pause:.1} dB after a pause, {without:.1} dB without");
+        assert!((after_pause - without).abs() < 1.0, "{name}");
+    }
 }
 
 /// Compares 0.7 to 0.8 seconds with the official streaming code on onnxruntime,

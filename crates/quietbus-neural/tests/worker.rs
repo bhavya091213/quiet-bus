@@ -195,8 +195,10 @@ fn refuses_what_it_cannot_do() {
     };
     let error = build(NeuralModel::RnNoise, bad).err();
     assert!(matches!(error, Some(NeuralError::BadOptions)));
-    let error = build(NeuralModel::DpdfNet8, NeuralOptions::default()).err();
-    assert!(matches!(error, Some(NeuralError::Unsupported(_))));
+    for too_slow in [NeuralModel::DpdfNet2, NeuralModel::DpdfNet8] {
+        let error = build(too_slow, NeuralOptions::default()).err();
+        assert!(matches!(error, Some(NeuralError::Unsupported(model)) if model == too_slow));
+    }
     let broken = Box::new(|| Err("no weights".into()));
     let error = NeuralDenoiser::new(broken, NeuralOptions::default()).err();
     assert!(matches!(error, Some(NeuralError::Load(_))));
