@@ -7,9 +7,11 @@
 
 mod deepfilter;
 mod denoiser;
+mod dpdfnet;
 mod frame;
 mod resample;
 mod rnnoise;
+mod stft;
 mod worker;
 
 use std::any::Any;
@@ -19,6 +21,7 @@ use quietbus_core::denoise::{ComputeTarget, NeuralModel};
 
 pub use deepfilter::DeepFilterNet3;
 pub use denoiser::NeuralDenoiser;
+pub use dpdfnet::DpdfNet;
 pub use frame::{FrameModel, ModelError, ModelLoader, HOP, MODEL_RATE};
 pub use rnnoise::RnNoise;
 pub use worker::WorkerHealth;
@@ -97,6 +100,7 @@ pub fn build(model: NeuralModel, options: NeuralOptions) -> Result<NeuralDenoise
     let load: ModelLoader = match model {
         NeuralModel::RnNoise => Box::new(|| Ok(Box::new(RnNoise::new()))),
         NeuralModel::DeepFilterNet3 => Box::new(move || Ok(Box::new(DeepFilterNet3::new(target)?))),
+        NeuralModel::DpdfNet2 => Box::new(move || Ok(Box::new(DpdfNet::two_blocks(target)?))),
         other => return Err(NeuralError::Unsupported(other)),
     };
     NeuralDenoiser::new(load, options)

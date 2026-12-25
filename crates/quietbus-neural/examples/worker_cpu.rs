@@ -16,7 +16,11 @@ mod measure {
 
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         report("playing, no denoiser", || play(None))?;
-        for model in [NeuralModel::RnNoise, NeuralModel::DeepFilterNet3] {
+        for model in [
+            NeuralModel::RnNoise,
+            NeuralModel::DeepFilterNet3,
+            NeuralModel::DpdfNet2,
+        ] {
             let mut denoiser = build(model, NeuralOptions::default())?;
             // Lets the worker notice that nothing arrives.
             std::thread::sleep(Duration::from_secs(1));

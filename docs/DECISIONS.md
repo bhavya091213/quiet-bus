@@ -26,13 +26,69 @@ section replaces any earlier Off/Instant/Light/Strong wording in a task.
 | Room profile (own code, called "Instant") | MIT | no look-ahead | **measure** |
 | [RNNoise](https://github.com/xiph/rnnoise) | BSD-3 | about 20 ms | lowest neural cost |
 | [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) | MIT or Apache-2.0 | about 40 ms | medium |
-| [DPDFNet-2 48 kHz HR](https://github.com/ceva-ip/DPDFNet) | Apache-2.0 | about 40 ms | 2.42 GMAC |
-| DPDFNet-8 48 kHz HR | Apache-2.0 | **measure** | 7.17 GMAC |
+| [DPDFNet-2 48 kHz HR](https://github.com/ceva-ip/DPDFNet) | Apache-2.0 | about 60 ms | 2.42 GMAC, about 11 times DeepFilterNet3 here |
+| DPDFNet-8 48 kHz HR, **left out** | Apache-2.0 | about 60 ms | 7.17 GMAC, too slow here |
 
 `quietbus-neural` must ship every neural row behind one `Denoiser`
 implementation style, so adding a model means adding one file. Finish and test
 them in table order. Leave out a model that cannot run in real time on one core
 of the test machine, and record the measurement here.
+
+### Measurements
+
+Apple M5 Max, macOS, one thread, `/usr/bin/time -l` on the release build of
+`cargo run --release -p quietbus-neural --example clean_file -- <model> <in> <out>`.
+Each figure is for one 10 ms frame, from 10.6 s of audio minus a one-frame run.
+**The machine was busy** (load average 180 to 200), so CPU time is too high.
+Instruction counts hardly change with load.
+
+| Model | Instructions | Cycles | CPU time under load | Delay of the model |
+|---|---|---|---|---|
+| DeepFilterNet3 | 3.1 million | 2.0 million | 0.7 ms | 30 ms |
+| DPDFNet-2 | 33 million | 15 million | 4.9 ms | 50 ms |
+| DPDFNet-8 | 97 million | 46 million | 15.4 ms | 50 ms |
+
+The delay was measured by lining up input and output. Filling a hop adds 10 ms,
+which gives the 60 ms above; the block and the worker's deadline come on top.
+
+DPDFNet-8 needs more than 10 ms per frame, so it is left out. The runtime is the
+limit: onnxruntime took 5.0 ms (1.9 ms for DPDFNet-2), also on the busy machine.
+Repeat this on an idle one before a final decision.
+
+Both match the official streaming code on the same input: the largest difference
+is 1.2e-6 for DPDFNet-2 and 5.2e-7 for DPDFNet-8, where full scale is 1.
+`crates/quietbus-neural/reference/official.py` runs the official side.
+
+### Why DeepFilterNet3 scored 6.9 dB
+
+The low SI-SDR on DeepFilterNet's own sample (`assets/noisy_snr0.wav` against
+`assets/clean_freesound_33711.wav`) was real damage, not a measuring error, and it
+came from a shortcut around the model, not from its weights.
+
+- Alignment: the best match is at the reported delay for every model, and no shift
+  by part of a sample scores higher.
+- Gain: SI-SDR ignores it. The sample holds the clean voice at twice its level.
+- Band limits: the voice is in phase with the clean file in every band, so no
+  filter is in the way.
+- The shortcut: above an estimated 20 dB of speech over noise, libDF's default
+  settings skip the second stage and use the band gains alone. The gains are wrong
+  for the lowest 4.8 kHz, which that stage normally replaces. It hit 7% of the
+  frames, the loudest ones. libDF's own command line tool raises the limit to 35 dB,
+  which switches the shortcut off.
+
+A separate version of the model on onnxruntime, without shortcuts, scored 20.0 dB,
+and 6.8 dB with this one switched on. Quietbus no longer takes it.
+
+| Same sample | SI-SDR |
+|---|---|
+| Unprocessed | 6.0 dB |
+| RNNoise | 15.3 dB |
+| DeepFilterNet3, with the shortcut | 6.9 dB |
+| DeepFilterNet3, now | 19.9 dB |
+| DPDFNet-2 | 22.1 dB |
+| DPDFNet-8 | 22.4 dB |
+
+This is one recording. It explains the odd score; it does not rank the models.
 
 What the user can change (`DenoiseSettings`):
 
