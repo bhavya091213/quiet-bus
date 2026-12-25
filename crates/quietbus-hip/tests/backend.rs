@@ -57,18 +57,23 @@ fn the_backend_matches_the_cpu() {
 }
 
 #[test]
-fn a_late_hop_is_an_error_and_a_reset_starts_over() {
+fn late_hops_match_the_cpu_until_there_are_too_many() {
     let _guard = ONE_AT_A_TIME.lock();
     if !common::gpu_present() {
         return;
     }
+    // No GPU is that fast, so every hop is late, or finds the last one running.
     let mut gpu = HipBackend::with_deadline(Duration::ZERO).unwrap();
-    for _ in 0..3 {
-        let code = gpu.infer(&[0.5; FEATURES]).unwrap_err().code;
-        // Late, or still busy with the late one.
-        assert!(code == -1 || code == -2, "{code}");
-        gpu.reset();
+    let mut cpu = CpuBackend::new();
+    let mut random = Random(5);
+    for hop in 0..9 {
+        let features = features(&mut random, 7 * hop);
+        let expected = cpu.infer(&features).unwrap();
+        let output = gpu.infer(&features).unwrap();
+        assert_eq!(bits(&output), bits(&expected), "hop {hop}");
     }
+    let code = gpu.infer(&[0.5; FEATURES]).unwrap_err().code;
+    assert!(code == -1 || code == -2, "{code}");
     let refused = HipBackend::with_deadline(2 * MAX_DEADLINE).err();
     assert!(matches!(refused, Some(Error::Invalid(_))));
 }
@@ -159,6 +164,7 @@ fn select_accelerator() -> SelectedDenoiser {
         cpu: &cpu,
         inline: &|model| Box::new(InlineDenoiser::new(model)),
         accelerator: Some(&gpu),
+        worker_start: None,
     };
     select_denoiser(&settings, models).unwrap().unwrap()
 }

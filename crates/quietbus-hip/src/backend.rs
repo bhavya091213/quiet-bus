@@ -15,12 +15,14 @@ use crate::{Activation, Dense, Error, GpuNetwork, Gru, Network, NetworkState, MA
 /// Use it on a worker thread such as `quietbus_neural::WorkerDenoiser`, never on
 /// the audio thread: each hop waits for the GPU.
 ///
-/// Any error means that the hop has no result. After a missed deadline, hops
-/// fail until the GPU has finished the late one, so the caller should move to
-/// the CPU.
+/// A late hop is done again on the CPU, which gives the same result, so it goes
+/// unnoticed. Any error means that the GPU failed or is late too often, and the
+/// caller should move to the CPU.
 #[derive(Debug)]
 pub struct HipBackend {
     gpu: GpuNetwork,
+    network: Network,
+    patience: Patience,
     state: NetworkState,
     deadline: Duration,
 }
@@ -55,6 +57,8 @@ impl HipBackend {
         Ok(Self {
             gpu: GpuNetwork::new(&network)?,
             state: network.new_state(),
+            network,
+            patience: Patience::default(),
             deadline,
         })
     }
@@ -63,9 +67,17 @@ impl HipBackend {
 impl RnnBackend for HipBackend {
     fn infer(&mut self, features: &[f32; FEATURES]) -> Result<RnnOutput, BackendError> {
         let mut output = [0.0; rnnoise::OUTPUTS];
-        self.gpu
-            .run(&mut self.state, features, &mut output, self.deadline)
-            .map_err(|error| BackendError { code: code(&error) })?;
+        let state = &mut self.state;
+        let mut result = self.gpu.run(state, features, &mut output, self.deadline);
+        if let Err(Error::DeadlineMissed { .. } | Error::Busy) = result {
+            // A failed run leaves the state alone, so the CPU can take the hop.
+            if self.patience.late() {
+                result = self.network.run_cpu(state, features, &mut output);
+            }
+        } else {
+            self.patience.on_time();
+        }
+        result.map_err(|error| BackendError { code: code(&error) })?;
         let mut gains = [0.0; BANDS];
         gains.copy_from_slice(&output[..BANDS]);
         Ok(RnnOutput {
@@ -77,6 +89,30 @@ impl RnnBackend for HipBackend {
     /// Clears memory that the GPU never sees, so late work cannot interfere.
     fn reset(&mut self) {
         self.state.reset();
+    }
+}
+
+/// Tells a few late hops from a GPU that is too busy or stuck.
+///
+/// It puts up with one late hop in a hundred for good, and with a burst of nine.
+#[derive(Clone, Copy, Debug, Default)]
+struct Patience {
+    used: u32,
+}
+
+impl Patience {
+    /// What one late hop costs, in hops that are on time.
+    const LATE: u32 = 100;
+    const LIMIT: u32 = 10 * Self::LATE;
+
+    fn on_time(&mut self) {
+        self.used = self.used.saturating_sub(1);
+    }
+
+    /// False when it is time to give up. It stays false while hops are late.
+    fn late(&mut self) -> bool {
+        self.used = (self.used + Self::LATE).min(Self::LIMIT);
+        self.used < Self::LIMIT
     }
 }
 
@@ -172,6 +208,28 @@ fn activation(activation: quietbus_neural::Activation) -> Activation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patience_outlasts_a_burst_and_rare_late_hops() {
+        let mut patience = Patience::default();
+        assert!((0..9).all(|_| patience.late()));
+        assert!(!patience.late() && !patience.late());
+
+        let mut patience = Patience::default();
+        for hop in 0..100_000 {
+            if hop % 101 == 0 {
+                assert!(patience.late(), "hop {hop}");
+            } else {
+                patience.on_time();
+            }
+        }
+        // One in twenty is too many.
+        let mut patience = Patience::default();
+        assert!((0..1_000).any(|hop| {
+            patience.on_time();
+            hop % 20 == 0 && !patience.late()
+        }));
+    }
 
     #[test]
     fn every_failure_has_its_own_code() {
