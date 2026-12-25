@@ -33,7 +33,8 @@ use crate::{devices, sessions};
 /// into one refresh.
 const SETTLE: Duration = Duration::from_millis(50);
 
-/// How long to wait when the Windows audio service is not running.
+/// How long to wait when the Windows audio service is not running, or when a
+/// device could not be watched.
 const RETRY: Duration = Duration::from_secs(2);
 
 static CHANGES: AtomicU64 = AtomicU64::new(0);
@@ -107,39 +108,71 @@ fn follow(
 ) -> Result<(), PlatformError> {
     let enumerator = devices::enumerator()?;
     let _devices = DeviceWatch::new(&enumerator, sender)?;
-    // One that fails was just unplugged, and its own message follows.
-    let _endpoints: Vec<EndpointWatch> = devices::active(&enumerator, eRender)?
-        .iter()
-        .filter_map(|device| EndpointWatch::new(device, sender).ok())
-        .collect();
+    let mut unwatched = devices::active(&enumerator, eRender)?;
+    let mut endpoints = watch_endpoints(&mut unwatched, sender);
     publish(announced);
 
-    // `run` holds a sender, so receiving cannot fail.
-    while let Ok(first) = events.recv() {
-        let mut must_rebuild = false;
-        let settled = Instant::now() + SETTLE;
-        let mut next = Some(first);
-        while let Some(event) = next {
-            match event {
-                Event::Changed => {}
-                Event::Rebuild => must_rebuild = true,
-                Event::SessionCreated(session) => {
-                    let watch = session
-                        .get()
-                        .cast()
-                        .and_then(|s| SessionWatch::new(s, sender));
-                    announced.extend(watch.ok());
-                }
-            }
-            let left = settled.saturating_duration_since(Instant::now());
-            next = events.recv_timeout(left).ok();
-        }
-        if must_rebuild {
+    loop {
+        // `run` holds a sender, so receiving cannot fail. Only a device that is
+        // not watched yet needs the clock: without one, this uses no CPU.
+        let first = if unwatched.is_empty() {
+            events.recv().ok()
+        } else {
+            events.recv_timeout(RETRY).ok()
+        };
+        let mut is_news = first.is_some();
+        if settle(first, events, sender, announced) {
             return Ok(());
         }
-        publish(announced);
+        if !unwatched.is_empty() {
+            let watched = watch_endpoints(&mut unwatched, sender);
+            is_news |= !watched.is_empty();
+            endpoints.extend(watched);
+        }
+        if is_news {
+            publish(announced);
+        }
     }
-    Ok(())
+}
+
+/// Watches what it can and leaves the other devices in the list, to try again.
+fn watch_endpoints(unwatched: &mut Vec<IMMDevice>, sender: &Sender<Event>) -> Vec<EndpointWatch> {
+    let mut watched = Vec::new();
+    unwatched.retain(|device| {
+        let watch = EndpointWatch::new(device, sender).ok();
+        let failed = watch.is_none();
+        watched.extend(watch);
+        failed
+    });
+    watched
+}
+
+/// Takes in `next` and what follows shortly after it. True when the
+/// registrations are out of date.
+fn settle(
+    mut next: Option<Event>,
+    events: &Receiver<Event>,
+    sender: &Sender<Event>,
+    announced: &mut Vec<SessionWatch>,
+) -> bool {
+    let mut must_rebuild = false;
+    let settled = Instant::now() + SETTLE;
+    while let Some(event) = next {
+        match event {
+            Event::Changed => {}
+            Event::Rebuild => must_rebuild = true,
+            Event::SessionCreated(session) => {
+                let watch = session
+                    .get()
+                    .cast()
+                    .and_then(|s| SessionWatch::new(s, sender));
+                announced.extend(watch.ok());
+            }
+        }
+        let left = settled.saturating_duration_since(Instant::now());
+        next = events.recv_timeout(left).ok();
+    }
+    must_rebuild
 }
 
 /// Forgets ended sessions, shares the rest, then tells the UI to look again.

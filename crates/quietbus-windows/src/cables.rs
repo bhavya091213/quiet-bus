@@ -2,7 +2,9 @@
 //!
 //! No OS calls here, so the rules are tested on every system.
 
-use quietbus_core::platform::{Device, DeviceId, Direction, PlatformError, VirtualCable};
+use quietbus_core::platform::{
+    Device, DeviceId, Direction, OutputTarget, PlatformError, VirtualCable,
+};
 
 /// A device plus the facts that decide whether it belongs to a cable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +98,60 @@ pub(crate) fn reject_mic_feedback(
         .take(1)
         .chain(played_into)
         .try_for_each(|cable| cable.reject_as_source(input))
+}
+
+/// Where the mix plays, and the cable that it plays into, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Output {
+    pub(crate) id: DeviceId,
+    /// Name of the cable's adapter, which all of its ends share.
+    pub(crate) cable: Option<String>,
+}
+
+impl Output {
+    /// Refuses to feed the mix from the cable that it plays into. `source` is
+    /// that cable's adapter, from [`cable_adapter`].
+    pub(crate) fn reject_source(&self, source: Option<&str>) -> Result<(), PlatformError> {
+        if self.cable.is_some() && self.cable.as_deref() == source {
+            return Err(PlatformError::Unsupported(
+                "the output is the cable that this app plays into".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Finds the device that `target` means right now.
+pub(crate) fn output(
+    endpoints: &[Endpoint],
+    target: &OutputTarget,
+) -> Result<Output, PlatformError> {
+    let mut outputs = endpoints
+        .iter()
+        .map(|end| &end.device)
+        .filter(|device| device.direction == Direction::Output);
+    let device = match target {
+        OutputTarget::Device { id, .. } => outputs
+            .find(|device| device.id == *id)
+            .ok_or_else(|| PlatformError::DeviceNotFound(id.clone()))?,
+        OutputTarget::SystemDefault => outputs
+            .find(|device| device.is_default)
+            .ok_or_else(|| PlatformError::Os("Windows has no default output".into()))?,
+    };
+    Ok(Output {
+        id: device.id.clone(),
+        cable: cable_adapter(endpoints, &device.id).map(str::to_owned),
+    })
+}
+
+/// The adapter of the cable that a device belongs to. Unlike [`pair`], it knows
+/// every end, because sound played into any of them comes out of the cable.
+pub(crate) fn cable_adapter<'a>(endpoints: &'a [Endpoint], id: &DeviceId) -> Option<&'a str> {
+    endpoints
+        .iter()
+        .find(|end| end.device.id == *id)
+        .map(|end| end.adapter.as_str())
+        .filter(|adapter| cable_rank(adapter).is_some())
 }
 
 fn has_end(cable: &VirtualCable, id: &DeviceId) -> bool {
@@ -279,6 +335,52 @@ mod tests {
         ends.insert(0, end("Renamed", adapter, Direction::Output, 16));
         let mic = mic_cable(&ends).unwrap();
         assert!(mic.playback.name.starts_with("CABLE Input"));
+    }
+
+    fn device_target(end: &Endpoint) -> OutputTarget {
+        OutputTarget::Device {
+            id: end.device.id.clone(),
+            first_channel: None,
+        }
+    }
+
+    #[test]
+    fn every_playback_end_counts_as_its_cable() {
+        let adapter = "VB-Audio Cable A";
+        let [recording, stereo] = cable("CABLE-A", adapter);
+        let wide = end("CABLE-A In 16ch", adapter, Direction::Output, 16);
+        let mut ends = cable("CABLE", "VB-Audio Virtual Cable").to_vec();
+        ends.extend([recording.clone(), stereo.clone(), wide.clone()]);
+        let source = cable_adapter(&ends, &recording.device.id);
+        for played_into in [&stereo, &wide] {
+            let output = output(&ends, &device_target(played_into)).unwrap();
+            assert_eq!(output.id, played_into.device.id);
+            assert!(output.reject_source(source).is_err());
+            let other = cable_adapter(&ends, &ends[0].device.id);
+            assert!(other.is_some() && output.reject_source(other).is_ok());
+        }
+    }
+
+    #[test]
+    fn an_output_that_is_no_cable_takes_every_source() {
+        let mut speakers = end("Speakers", "Realtek Audio", Direction::Output, 2);
+        speakers.device.is_default = true;
+        let ends = [speakers.clone()];
+        let found = output(&ends, &OutputTarget::SystemDefault).unwrap();
+        assert_eq!(found, output(&ends, &device_target(&speakers)).unwrap());
+        assert_eq!(found.cable, None);
+        assert!(found.reject_source(Some("VB-Audio Cable A")).is_ok());
+        assert!(found.reject_source(None).is_ok());
+    }
+
+    #[test]
+    fn a_missing_output_is_an_error() {
+        let mut mic = end("Mic", "USB Audio", Direction::Input, 1);
+        mic.device.is_default = true;
+        let ends = [mic.clone()];
+        let missing = Err(PlatformError::DeviceNotFound(mic.device.id.clone()));
+        assert_eq!(output(&ends, &device_target(&mic)), missing);
+        assert!(output(&ends, &OutputTarget::SystemDefault).is_err());
     }
 
     #[test]

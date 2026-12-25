@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use quietbus_core::platform::PlatformError;
 use windows::core::{Owned, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{FILETIME, HANDLE};
+use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -14,8 +14,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 
 use crate::app_identity::ProcessFacts;
@@ -79,6 +79,24 @@ impl ProcessTable {
             started: process.and_then(start_time),
             path: process.and_then(image_path).unwrap_or_else(|| file.clone()),
         })
+    }
+}
+
+/// Tells when one process ends, even if its id is used again.
+pub(crate) struct ProcessWatch(Owned<HANDLE>);
+
+impl ProcessWatch {
+    /// `None` when the process is gone or refuses to be watched.
+    pub(crate) fn new(pid: u32) -> Option<Self> {
+        // SAFETY: the returned handle is valid and owned only by `Owned`.
+        unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).map(|handle| Owned::new(handle)) }
+            .ok()
+            .map(Self)
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        // SAFETY: the handle is open for waiting for as long as `self` lives.
+        unsafe { WaitForSingleObject(*self.0, 0) == WAIT_OBJECT_0 }
     }
 }
 
@@ -161,4 +179,30 @@ fn query<'a>(block: &'a [u32], key: &str, unit_bytes: usize) -> Option<&'a [u16]
 fn until_null(units: &[u16]) -> String {
     let text = units.split(|unit| *unit == 0).next().unwrap_or_default();
     String::from_utf16_lossy(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn an_ended_process_is_noticed_and_no_longer_listed() {
+        // It waits for input that never comes.
+        let mut child = Command::new("cmd")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let watch = ProcessWatch::new(child.id()).unwrap();
+        let facts = || ProcessTable::snapshot().unwrap().facts(child.id());
+        let running = (watch.has_ended(), facts());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!running.0);
+        assert_eq!(running.1.unwrap().parent, std::process::id());
+        // `watch` still holds the process, and Windows must leave it out anyway.
+        assert!(watch.has_ended());
+        assert_eq!(ProcessTable::snapshot().unwrap().facts(child.id()), None);
+    }
 }

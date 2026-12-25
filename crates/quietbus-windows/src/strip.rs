@@ -3,7 +3,7 @@
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use quietbus_core::bridge::{clock_bridge, BridgeConfig};
 use quietbus_core::platform::{
@@ -14,7 +14,7 @@ use crate::capture::{Capture, Pick};
 use crate::com::Com;
 use crate::health::Health;
 use crate::mixer::{Desk, Ticket, MAX_FEEDS};
-use crate::processes::ProcessTable;
+use crate::processes::{ProcessTable, ProcessWatch};
 use crate::routing::{roots, Root};
 use crate::strip_health::StripHealth;
 use crate::threads::{audio_thread, stopped_unexpectedly, thread_error, Event, OnDrop, Outcome};
@@ -23,6 +23,8 @@ use crate::{apps, loopback, watch};
 
 /// How often a strip looks for changes. This is not an audio thread.
 const LOOK_MS: u32 = 250;
+/// How long opening the captures of one app may take altogether.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// The largest output period the bridge is prepared for, 20 ms.
 const OUTPUT_BLOCK: u32 = MIC_SAMPLE_RATE as u32 / 50;
 
@@ -49,8 +51,6 @@ pub(crate) struct AppStrip {
     quit: Arc<Event>,
     ticket: Option<Ticket>,
     control: Option<JoinHandle<()>>,
-    /// Marks the cable as in use.
-    _cable: Arc<()>,
 }
 
 impl AppStrip {
@@ -59,7 +59,6 @@ impl AppStrip {
         source: Source,
         place: Place,
         ticket: Ticket,
-        cable: Arc<()>,
     ) -> Result<Self, PlatformError> {
         let quit = Arc::new(Event::latch()?);
         let health = Arc::clone(&place.health);
@@ -77,7 +76,6 @@ impl AppStrip {
             quit,
             ticket: Some(ticket),
             control: Some(control),
-            _cable: cable,
         };
         first_outcome
             .recv()
@@ -130,7 +128,9 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
         let changes = watch::changes();
         let ended = reap(&mut feeds);
         let mut outcome = ended.map_or(Ok(()), Err);
-        if seen != Some(changes) || outcome.is_err() {
+        // Windows announces ended sessions, but not ended processes.
+        let process_ended = feeds.iter().any(Feed::process_ended);
+        if seen != Some(changes) || process_ended || outcome.is_err() {
             seen = Some(changes);
             playing = None;
             outcome = outcome.and(follow(source, place, quit, &mut feeds, opened.is_some()));
@@ -155,8 +155,10 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
             }
         }
         let silent = place.health.is_silent();
-        let plays_silence = silent && *playing.get_or_insert_with(|| says_it_plays(source));
-        place.health.look(plays_silence);
+        if silent && playing.is_none() {
+            playing = says_it_plays(source);
+        }
+        place.health.look(silent && playing == Some(true));
         match quit.wait_or_for(&place.closed, LOOK_MS) {
             None => {}
             Some(true) => return,
@@ -203,27 +205,27 @@ fn follow(
         }
     };
     feeds.retain(|feed| wanted.contains(&feed.root));
+    let deadline = Instant::now() + PATIENCE;
     for root in wanted {
         if quit.wait(0) {
             return Ok(());
         }
         if feeds.iter().all(|feed| feed.root != root) {
-            feeds.push(Feed::open(source, root, place, quit)?);
+            feeds.push(Feed::open(source, root, place, deadline, quit)?);
         }
     }
     Ok(())
 }
 
 /// Whether Windows lists the app as playing. A cable cannot say, because other
-/// apps may use it too.
-fn says_it_plays(source: &Source) -> bool {
+/// apps may use it too. `None` when the query failed, so that it is asked again.
+fn says_it_plays(source: &Source) -> Option<bool> {
     match source {
-        Source::Cable(_) => false,
-        // A failed query says nothing about the app, and it is asked again.
-        Source::App(app, _) => apps::list()
-            .unwrap_or_default()
-            .iter()
-            .any(|listed| listed.id == *app && listed.is_playing),
+        Source::Cable(_) => Some(false),
+        Source::App(app, _) => apps::list().ok().map(|apps| {
+            apps.iter()
+                .any(|listed| listed.id == *app && listed.is_playing)
+        }),
     }
 }
 
@@ -231,6 +233,8 @@ fn says_it_plays(source: &Source) -> bool {
 struct Feed {
     /// `None` when this is a whole cable.
     root: Option<Root>,
+    /// `None` for a cable, and for a process that refuses to be watched.
+    process: Option<ProcessWatch>,
     stop: Arc<Event>,
     health: Arc<Health>,
     strip: Arc<StripHealth>,
@@ -243,11 +247,14 @@ impl Feed {
         source: &Source,
         root: Option<Root>,
         place: &Place,
+        deadline: Instant,
         quit: &Event,
     ) -> Result<Self, PlatformError> {
+        let process = root.and_then(|root| ProcessWatch::new(root.pid));
         let capture = match (source, root) {
             (Source::App(_, cable), Some(root)) => {
-                Capture::from_client(loopback::open_process(root.pid, quit)?, cable, Pick::Stereo)?
+                let client = loopback::open_process(root.pid, deadline, quit)?;
+                Capture::from_client(client, cable, Pick::Stereo)?
             }
             (Source::App(_, id) | Source::Cable(id), _) => Capture::open(id, Pick::Stereo)?,
         };
@@ -280,6 +287,7 @@ impl Feed {
         // From here on, dropping `feed` stops and joins the thread.
         let mut feed = Self {
             root,
+            process,
             stop,
             health,
             strip: Arc::clone(&place.health),
@@ -292,6 +300,11 @@ impl Feed {
             .map_err(|_| PlatformError::Os("the output is not taking new audio".into()))?;
         feed.ticket = Some(ticket);
         Ok(feed)
+    }
+
+    /// Its children may live on and then need a capture of their own.
+    fn process_ended(&self) -> bool {
+        self.process.as_ref().is_some_and(ProcessWatch::has_ended)
     }
 
     fn has_ended(&self) -> bool {

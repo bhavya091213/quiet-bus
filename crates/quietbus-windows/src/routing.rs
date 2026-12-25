@@ -4,6 +4,7 @@
 use quietbus_core::platform::{AppId, PlatformError};
 
 use crate::app_identity::{belongs_to, parent_of, ProcessFacts};
+use crate::cables::Output;
 
 const MAX_DEPTH: usize = 32;
 
@@ -63,23 +64,21 @@ fn ancestors(pid: u32, lookup: &impl Fn(u32) -> Option<ProcessFacts>) -> Vec<u32
 
 /// The device to play on when following the system's default.
 ///
-/// Playing into a cable that feeds the mix would be a loop, and playing into the
-/// mic's cable would send app audio to the call. So when the default becomes one
-/// of them, the bus stays where it is.
+/// Installing a cable can make it the default. Playing into the mic's cable would
+/// send app audio to the call, into an app's cable it would be a loop, and nobody
+/// hears any other. So when the default becomes a cable, the bus stays where it is.
 pub(crate) fn follow_default(
-    default: String,
-    current: Option<&str>,
-    is_cable_in_use: impl Fn(&str) -> bool,
-) -> Result<String, PlatformError> {
-    if !is_cable_in_use(&default) {
+    default: Output,
+    current: Option<Output>,
+) -> Result<Output, PlatformError> {
+    if default.cable.is_none() {
         return Ok(default);
     }
     current
-        .filter(|id| !is_cable_in_use(id))
-        .map(str::to_owned)
+        .filter(|output| output.cable.is_none())
         .ok_or_else(|| {
             PlatformError::Unsupported(
-                "the default output is a virtual cable that Quietbus uses".into(),
+                "the default output is a virtual cable, so choose another output".into(),
             )
         })
 }
@@ -88,6 +87,7 @@ pub(crate) fn follow_default(
 mod tests {
     use super::*;
     use crate::app_identity::app_id;
+    use quietbus_core::platform::DeviceId;
 
     const CHAT: &str = "C:\\Chat\\chat.exe";
 
@@ -147,12 +147,38 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_followed_unless_it_is_a_source() {
-        let is_source = |id: &str| id == "cable";
-        let follow = |default: &str, current| follow_default(default.into(), current, is_source);
-        assert_eq!(follow("speakers", Some("usb")), Ok("speakers".into()));
-        assert_eq!(follow("cable", Some("usb")), Ok("usb".into()));
-        assert!(follow("cable", None).is_err());
-        assert!(follow("cable", Some("cable")).is_err());
+    fn the_default_is_followed_unless_it_is_a_cable() {
+        let output = |id: &str, cable: Option<&str>| Output {
+            id: DeviceId(id.into()),
+            cable: cable.map(str::to_owned),
+        };
+        let speakers = output("speakers", None);
+        let usb = output("usb", None);
+        let cable = output("cable", Some("VB-Audio Cable A"));
+        let follow = |default: &Output, current: Option<&Output>| {
+            follow_default(default.clone(), current.cloned())
+        };
+        assert_eq!(follow(&speakers, None), Ok(speakers.clone()));
+        assert_eq!(follow(&speakers, Some(&usb)), Ok(speakers));
+        assert_eq!(follow(&cable, Some(&usb)), Ok(usb));
+        assert!(follow(&cable, None).is_err());
+        assert!(follow(&cable, Some(&cable)).is_err());
+    }
+
+    #[test]
+    fn a_protected_app_is_captured_once() {
+        // Windows hides the start time and folder of protected processes.
+        let hidden = |parent, file: &str| ProcessFacts {
+            parent,
+            started: None,
+            path: file.into(),
+        };
+        let lookup = |pid| match pid {
+            10 => Some(hidden(1, "game.exe")),
+            11 => Some(hidden(10, "game.exe")),
+            _ => None,
+        };
+        let found = roots(&[10, 11], lookup, &app_id("game.exe"), 99);
+        assert_eq!(found.iter().map(|root| root.pid).collect::<Vec<_>>(), [10]);
     }
 }

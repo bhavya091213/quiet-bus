@@ -4,15 +4,15 @@
 //! does not. So strips and their processors outlive a change of output.
 
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use quietbus_core::platform::{
     ActiveStream, AppBus, AppSource, DeviceId, OutputTarget, PlatformError, ProcessorFactory,
-    StreamFormat, StreamState, StreamStats, VirtualCable, MIC_SAMPLE_RATE,
+    StreamFormat, StreamState, StreamStats, MIC_SAMPLE_RATE,
 };
 
-use crate::cables::app_source;
+use crate::cables::{app_source, cable_adapter, pair, Output};
 use crate::control::{keep_open, End};
 use crate::health::{Health, Meters};
 use crate::mixer::{mixer, Desk, Mixer};
@@ -43,7 +43,7 @@ pub(crate) fn open(
     let shared = Shared {
         desk: Arc::new(desk),
         health: Arc::default(),
-        routes: Arc::default(),
+        output: Arc::default(),
         closed: Arc::new(Event::latch()?),
     };
     let quit = Arc::new(Event::latch()?);
@@ -71,68 +71,34 @@ pub(crate) fn open(
         .map(|()| Box::new(bus) as Box<dyn AppBus>)
 }
 
-/// Where the mix goes and which cables it comes from, so they never meet.
-#[derive(Default)]
-struct Routes {
-    output: Option<String>,
-    /// Playback sides, in use while the strip's half of the pair lives.
-    cables: Vec<(String, Weak<()>)>,
-}
-
-impl Routes {
-    fn is_source(&self, id: &str) -> bool {
-        self.cables
-            .iter()
-            .any(|(cable, user)| cable == id && user.strong_count() > 0)
-    }
-}
-
 #[derive(Clone)]
 struct Shared {
     desk: Arc<Desk>,
     health: Arc<Health>,
-    routes: Arc<Mutex<Routes>>,
+    output: Arc<Mutex<Option<Output>>>,
     /// Set when the control thread is gone, which ends every strip.
     closed: Arc<Event>,
 }
 
 impl Shared {
-    fn routes(&self) -> MutexGuard<'_, Routes> {
-        self.routes.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Set before the first strip is added.
+    fn output(&self) -> MutexGuard<'_, Option<Output>> {
+        self.output.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Claims a cable as a source, unless the mix plays into it.
-    fn claim(&self, cable: &VirtualCable) -> Result<Arc<()>, PlatformError> {
-        let mut routes = self.routes();
-        if routes.output.as_deref() == Some(cable.playback.id.0.as_str()) {
-            return Err(PlatformError::Unsupported(
-                "the output is the cable that this app plays into".into(),
-            ));
-        }
-        let claim = Arc::new(());
-        routes.cables.retain(|(_, user)| user.strong_count() > 0);
-        routes
-            .cables
-            .push((cable.playback.id.0.clone(), Arc::downgrade(&claim)));
-        Ok(claim)
-    }
-
-    /// Picks the output and remembers it in one step, so no strip can claim it
-    /// in between.
+    /// Picks the output and remembers it. A device the user picked is respected,
+    /// and strips refuse to take their sound from it. The default is never a
+    /// cable, so it needs no look at the strips.
     fn choose(&self, target: &OutputTarget) -> Result<DeviceId, PlatformError> {
-        // Installing VB-CABLE can make it the default. Following it there would
-        // play every app into the call. A device the user picked is respected.
-        let (found, mic) = match target {
-            OutputTarget::Device { id, .. } => (id.clone(), None),
-            OutputTarget::SystemDefault => devices::default_output()?,
+        let found = devices::output(target)?;
+        let mut output = self.output();
+        let chosen = match target {
+            OutputTarget::Device { .. } => found,
+            OutputTarget::SystemDefault => follow_default(found, output.clone())?,
         };
-        let is_mic = |id: &str| mic.as_ref().is_some_and(|mic| mic.playback.id.0 == id);
-        let mut routes = self.routes();
-        let id = follow_default(found.0, routes.output.as_deref(), |id| {
-            is_mic(id) || routes.is_source(id)
-        })?;
-        routes.output = Some(id.clone());
-        Ok(DeviceId(id))
+        let id = chosen.id.clone();
+        *output = Some(chosen);
+        Ok(id)
     }
 }
 
@@ -161,8 +127,8 @@ impl AppBus for Bus {
         if let StreamState::Ended(error) = self.state() {
             return Err(error);
         }
-        let (source, cable) = resolve(source)?;
-        let claim = self.shared.claim(&cable)?;
+        let output = self.shared.output().clone();
+        let source = resolve(source, output.as_ref())?;
         let processor = processor(FORMAT)?;
         let processor_ms = processor_ms(&*processor);
         self.shared.desk.tidy();
@@ -178,8 +144,7 @@ impl AppBus for Bus {
             closed: Arc::clone(&self.shared.closed),
             health: Arc::new(StripHealth::new(Arc::clone(&self.shared.health))),
         };
-        AppStrip::start(source, place, ticket, claim)
-            .map(|strip| Box::new(strip) as Box<dyn ActiveStream>)
+        AppStrip::start(source, place, ticket).map(|strip| Box::new(strip) as Box<dyn ActiveStream>)
     }
 }
 
@@ -193,8 +158,9 @@ impl Drop for Bus {
     }
 }
 
-/// Finds the cable behind a source and refuses the one that is the virtual mic.
-fn resolve(source: AppSource) -> Result<(Source, VirtualCable), PlatformError> {
+/// Finds the cable behind a source. Refuses the virtual mic and the cable that
+/// the mix plays into.
+fn resolve(source: AppSource, output: Option<&Output>) -> Result<Source, PlatformError> {
     let id = match &source {
         AppSource::App(_) => {
             return Err(PlatformError::Unsupported(
@@ -204,12 +170,16 @@ fn resolve(source: AppSource) -> Result<(Source, VirtualCable), PlatformError> {
         AppSource::AppThroughCable { cable, .. } => cable.clone(),
         AppSource::Cable(cable) => cable.clone(),
     };
-    let cable = app_source(&devices::cables()?, &id)?.clone();
-    let source = match source {
+    let endpoints = devices::endpoints()?;
+    let cables = pair(&endpoints);
+    let cable = app_source(&cables, &id)?;
+    if let Some(output) = output {
+        output.reject_source(cable_adapter(&endpoints, &cable.playback.id))?;
+    }
+    Ok(match source {
         AppSource::AppThroughCable { app, .. } => Source::App(app, cable.playback.id.clone()),
         _ => Source::Cable(cable.recording.id.clone()),
-    };
-    Ok((source, cable))
+    })
 }
 
 /// Keeps the output open until `quit`, or until opening it again is hopeless.
@@ -227,7 +197,8 @@ fn control(
         shared.health.begin(None, fixed_delay_ms(0.0, master_ms));
         opening.done();
         play(render, &mut source, shared, quit, || {
-            shared.choose(target).is_ok_and(|now| now != id)
+            *target == OutputTarget::SystemDefault
+                && shared.choose(target).is_ok_and(|now| now != id)
         })
     });
 }

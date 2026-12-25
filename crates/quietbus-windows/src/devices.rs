@@ -2,7 +2,9 @@
 
 #![allow(unsafe_code)]
 
-use quietbus_core::platform::{Device, DeviceId, Direction, PlatformError, VirtualCable};
+use quietbus_core::platform::{
+    Device, DeviceId, Direction, OutputTarget, PlatformError, VirtualCable,
+};
 use windows::Win32::Devices::FunctionDiscovery::{
     PKEY_DeviceInterface_FriendlyName, PKEY_Device_EnumeratorName, PKEY_Device_FriendlyName,
 };
@@ -15,7 +17,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
 use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 
-use crate::cables::{self, Endpoint};
+use crate::cables::{self, Endpoint, Output};
 use crate::com::{on_mta, os_error, take_string};
 use crate::wasapi::MixFormat;
 
@@ -36,16 +38,9 @@ pub(crate) fn cables() -> Result<Vec<VirtualCable>, PlatformError> {
     Ok(cables::pair(&endpoints()?))
 }
 
-/// The default output and the mic's cable, both from one look at the devices.
-pub(crate) fn default_output() -> Result<(DeviceId, Option<VirtualCable>), PlatformError> {
-    let endpoints = endpoints()?;
-    let default = endpoints
-        .iter()
-        .map(|end| &end.device)
-        .find(|device| device.is_default && device.direction == Direction::Output)
-        .map(|device| device.id.clone())
-        .ok_or_else(|| PlatformError::Os("Windows has no default output".into()))?;
-    Ok((default, cables::mic_cable(&endpoints)))
+/// The device that `target` means right now.
+pub(crate) fn output(target: &OutputTarget) -> Result<Output, PlatformError> {
+    cables::output(&endpoints()?, target)
 }
 
 /// The entry point to every audio device. Call it in the multithreaded apartment.
@@ -78,7 +73,7 @@ pub(crate) fn active(
         .collect())
 }
 
-fn endpoints() -> Result<Vec<Endpoint>, PlatformError> {
+pub(crate) fn endpoints() -> Result<Vec<Endpoint>, PlatformError> {
     on_mta(|| {
         let enumerator = enumerator()?;
         let mut endpoints = Vec::new();
