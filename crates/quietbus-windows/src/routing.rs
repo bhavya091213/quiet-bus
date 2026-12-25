@@ -16,6 +16,23 @@ pub(crate) struct Root {
     pub(crate) started: Option<u64>,
 }
 
+impl Root {
+    /// Fails when the process that has this id now is not the one that was
+    /// listed. Listing again helps, so the error is one that is tried again.
+    pub(crate) fn check(self, started: Option<u64>, has_ended: bool) -> Result<(), PlatformError> {
+        if has_ended || started != self.started {
+            return Err(PlatformError::Os("the app's process has just ended".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Whether an open capture is still needed. `None` stands for a whole cable.
+/// Without start times, a new process with an old id looks like the ended one.
+pub(crate) fn is_wanted(wanted: &[Option<Root>], root: Option<Root>, has_ended: bool) -> bool {
+    !has_ended && wanted.contains(&root)
+}
+
 /// The topmost processes of an app. Their trees cover all of its processes, and
 /// no tree lies inside another, or its sound would be captured twice.
 ///
@@ -105,6 +122,33 @@ mod tests {
             .iter()
             .map(|root| root.pid)
             .collect()
+    }
+
+    fn root(pid: u32, started: Option<u64>) -> Root {
+        Root { pid, started }
+    }
+
+    #[test]
+    fn a_reused_id_or_an_ended_process_is_refused() {
+        let listed = root(10, Some(5));
+        assert!(listed.check(Some(5), false).is_ok());
+        for (started, has_ended) in [(Some(6), false), (None, false), (Some(5), true)] {
+            let refused = listed.check(started, has_ended);
+            assert!(matches!(refused, Err(PlatformError::Os(_))));
+        }
+        // It refused to tell when it was listed, and still does.
+        assert!(root(10, None).check(None, false).is_ok());
+        assert!(root(10, None).check(Some(5), false).is_err());
+    }
+
+    #[test]
+    fn a_capture_is_kept_until_its_process_ends_or_is_replaced() {
+        let wanted = [Some(root(10, None)), Some(root(11, Some(5)))];
+        assert!(is_wanted(&wanted, Some(root(10, None)), false));
+        assert!(!is_wanted(&wanted, Some(root(10, None)), true));
+        assert!(is_wanted(&wanted, Some(root(11, Some(5))), false));
+        assert!(!is_wanted(&wanted, Some(root(11, Some(4))), false));
+        assert!(is_wanted(&[None], None, false));
     }
 
     #[test]

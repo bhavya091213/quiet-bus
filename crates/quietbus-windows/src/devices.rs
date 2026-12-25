@@ -33,11 +33,6 @@ pub(crate) fn app_cables() -> Result<Vec<VirtualCable>, PlatformError> {
     Ok(cables::app_cables(&endpoints()?))
 }
 
-/// Every cable, the mic's first.
-pub(crate) fn cables() -> Result<Vec<VirtualCable>, PlatformError> {
-    Ok(cables::pair(&endpoints()?))
-}
-
 /// The device that `target` means right now.
 pub(crate) fn output(target: &OutputTarget) -> Result<Output, PlatformError> {
     cables::output(&endpoints()?, target)

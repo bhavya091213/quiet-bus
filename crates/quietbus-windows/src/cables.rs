@@ -88,16 +88,24 @@ pub(crate) fn app_source<'a>(
 /// Refuses a mic route that would record its own output. The route may name
 /// another cable than the one reserved for the mic, so both are checked.
 pub(crate) fn reject_mic_feedback(
-    cables: &[VirtualCable],
+    endpoints: &[Endpoint],
     input: &DeviceId,
     virtual_mic: &DeviceId,
 ) -> Result<(), PlatformError> {
-    let played_into = cables.iter().filter(|cable| has_end(cable, virtual_mic));
-    cables
+    let Some(recorded) = cable_adapter(endpoints, input) else {
+        return Ok(());
+    };
+    let reserved = mic_cable(endpoints).map(|cable| cable.playback.id);
+    let is_feedback = reserved
         .iter()
-        .take(1)
-        .chain(played_into)
-        .try_for_each(|cable| cable.reject_as_source(input))
+        .chain([virtual_mic])
+        .any(|played| cable_adapter(endpoints, played) == Some(recorded));
+    if is_feedback {
+        return Err(PlatformError::Unsupported(
+            "the virtual mic cannot also be a source".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Where the mix plays, and the cable that it plays into, if any.
@@ -303,7 +311,7 @@ mod tests {
         let [mic, app] = &cables[..] else {
             panic!("expected two cables")
         };
-        let check = |input, output| reject_mic_feedback(&cables, input, output).is_ok();
+        let check = |input, output| reject_mic_feedback(&ends, input, output).is_ok();
         let usb = DeviceId("usb".into());
         assert!(check(&usb, &mic.playback.id));
         assert!(!check(&mic.recording.id, &mic.playback.id));
@@ -311,6 +319,26 @@ mod tests {
         assert!(!check(&mic.recording.id, &app.playback.id));
         assert!(check(&app.recording.id, &mic.playback.id));
         assert!(reject_mic_feedback(&[], &usb, &mic.playback.id).is_ok());
+    }
+
+    #[test]
+    fn a_mic_route_cannot_record_what_it_plays_into_the_16_channel_end() {
+        let mut ends = [
+            cable("CABLE", "VB-Audio Virtual Cable"),
+            cable("CABLE-A", "VB-Audio Cable A"),
+        ]
+        .concat();
+        let wide = |name, adapter| end(name, adapter, Direction::Output, 16);
+        ends.push(wide("CABLE In 16ch", "VB-Audio Virtual Cable"));
+        ends.push(wide("CABLE-A In 16ch", "VB-Audio Cable A"));
+        let id = |index: usize| &ends[index].device.id;
+        let check = |input, output| reject_mic_feedback(&ends, input, output).is_ok();
+        let (mic_recording, app_recording) = (id(0), id(2));
+        let (mic_wide, app_wide) = (id(4), id(5));
+        assert!(!check(mic_recording, mic_wide));
+        assert!(!check(app_recording, app_wide));
+        assert!(check(app_recording, mic_wide));
+        assert!(check(&DeviceId("usb".into()), app_wide));
     }
 
     #[test]

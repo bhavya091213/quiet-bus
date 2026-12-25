@@ -3,7 +3,7 @@
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use quietbus_core::bridge::{clock_bridge, BridgeConfig};
 use quietbus_core::platform::{
@@ -15,16 +15,14 @@ use crate::com::Com;
 use crate::health::Health;
 use crate::mixer::{Desk, Ticket, MAX_FEEDS};
 use crate::processes::{ProcessTable, ProcessWatch};
-use crate::routing::{roots, Root};
-use crate::strip_health::StripHealth;
+use crate::routing::{is_wanted, roots, Root};
+use crate::strip_health::{PlayingAnswer, StripHealth};
 use crate::threads::{audio_thread, stopped_unexpectedly, thread_error, Event, OnDrop, Outcome};
-use crate::timing::{bridge_block, bridge_target_ms, milliseconds, Retries, Uptime};
+use crate::timing::{bridge_block, bridge_target_ms, milliseconds, Retries, Uptime, PATIENCE};
 use crate::{apps, loopback, watch};
 
 /// How often a strip looks for changes. This is not an audio thread.
 const LOOK_MS: u32 = 250;
-/// How long opening the captures of one app may take altogether.
-const PATIENCE: Duration = Duration::from_secs(5);
 /// The largest output period the bridge is prepared for, 20 ms.
 const OUTPUT_BLOCK: u32 = MIC_SAMPLE_RATE as u32 / 50;
 
@@ -121,7 +119,7 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
     let mut retries = Retries::default();
     let mut uptime = Uptime::default();
     let mut seen = None;
-    let mut playing = None;
+    let mut playing = PlayingAnswer::default();
     loop {
         let look = Instant::now();
         // Read before looking, so a change during the look is seen next time.
@@ -132,7 +130,7 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
         let process_ended = feeds.iter().any(Feed::process_ended);
         if seen != Some(changes) || process_ended || outcome.is_err() {
             seen = Some(changes);
-            playing = None;
+            playing = PlayingAnswer::default();
             outcome = outcome.and(follow(source, place, quit, &mut feeds, opened.is_some()));
         }
         if outcome.is_ok() {
@@ -147,7 +145,7 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
             }
             (Ok(()), None) => {}
             (Err(error), None) => {
-                if !retries.again(&error, uptime.failed(look)) {
+                if !retries.again_after(&error, uptime.failed(look), look.elapsed()) {
                     place.health.end(error);
                     return;
                 }
@@ -155,10 +153,8 @@ fn control(source: &Source, place: &Place, quit: &Event, opened: SyncSender<Outc
             }
         }
         let silent = place.health.is_silent();
-        if silent && playing.is_none() {
-            playing = says_it_plays(source);
-        }
-        place.health.look(silent && playing == Some(true));
+        let plays_silence = silent && playing.get(|| says_it_plays(source)) == Some(true);
+        place.health.look(plays_silence);
         match quit.wait_or_for(&place.closed, LOOK_MS) {
             None => {}
             Some(true) => return,
@@ -204,7 +200,7 @@ fn follow(
             found.into_iter().take(MAX_FEEDS).map(Some).collect()
         }
     };
-    feeds.retain(|feed| wanted.contains(&feed.root));
+    feeds.retain(|feed| is_wanted(&wanted, feed.root, feed.process_ended()));
     let deadline = Instant::now() + PATIENCE;
     for root in wanted {
         if quit.wait(0) {
@@ -218,14 +214,11 @@ fn follow(
 }
 
 /// Whether Windows lists the app as playing. A cable cannot say, because other
-/// apps may use it too. `None` when the query failed, so that it is asked again.
+/// apps may use it too. `None` when Windows did not answer.
 fn says_it_plays(source: &Source) -> Option<bool> {
     match source {
         Source::Cable(_) => Some(false),
-        Source::App(app, _) => apps::list().ok().map(|apps| {
-            apps.iter()
-                .any(|listed| listed.id == *app && listed.is_playing)
-        }),
+        Source::App(app, _) => apps::is_playing(app),
     }
 }
 
@@ -250,7 +243,8 @@ impl Feed {
         deadline: Instant,
         quit: &Event,
     ) -> Result<Self, PlatformError> {
-        let process = root.and_then(|root| ProcessWatch::new(root.pid));
+        // Opened first: while it is open, no other process can get this id.
+        let process = root.map(ProcessWatch::open).transpose()?.flatten();
         let capture = match (source, root) {
             (Source::App(_, cable), Some(root)) => {
                 let client = loopback::open_process(root.pid, deadline, quit)?;
