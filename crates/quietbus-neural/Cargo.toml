@@ -12,4 +12,5 @@ workspace = true
 
 [dependencies]
 quietbus-core.workspace = true
+quietbus-dsp.workspace = true
 rtrb = "0.3"

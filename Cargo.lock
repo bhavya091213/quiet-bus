@@ -44,6 +44,7 @@ name = "quietbus-neural"
 version = "0.1.0"
 dependencies = [
  "quietbus-core",
+ "quietbus-dsp",
  "rtrb",
 ]
 
