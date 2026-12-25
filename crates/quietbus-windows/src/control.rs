@@ -11,8 +11,6 @@ use crate::health::Health;
 use crate::threads::{stopped_unexpectedly, Event, OnDrop, Outcome};
 use crate::timing::Retries;
 
-const RETRY_PAUSE_MS: u32 = 100;
-
 /// Why a run ended without a failure.
 pub(crate) enum End {
     Quit,
@@ -87,7 +85,7 @@ pub(crate) fn keep_open(
             return;
         }
         health.interrupted(opening.opened.is_some());
-        if quit.wait(RETRY_PAUSE_MS) {
+        if quit.wait(retries.pause_ms()) {
             return;
         }
     }

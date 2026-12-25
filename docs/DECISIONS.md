@@ -34,6 +34,9 @@ implementation style, so adding a model means adding one file. Finish and test
 them in table order. Leave out a model that cannot run in real time on one core
 of the test machine, and record the measurement here.
 
+The Windows backend has its own RNNoise in `quietbus-rnnoise`, because
+`quietbus-hip` runs that network on an AMD GPU. `quietbus-neural` cannot do that.
+
 ### Measurements
 
 Apple M5 Max, macOS, one thread, `/usr/bin/time -l` on the release build of

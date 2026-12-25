@@ -62,7 +62,8 @@ pub enum ComputeTarget {
     /// Always the CPU.
     Cpu,
     /// GPU or Neural Engine. The models of `quietbus-neural` have no such version
-    /// yet: they run on the CPU, and its `NeuralDenoiser::compute` says so.
+    /// yet: they run on the CPU, and its `NeuralDenoiser::compute` says so. On
+    /// Windows, `quietbus-hip` runs RNNoise on an AMD GPU.
     Accelerator,
 }
 

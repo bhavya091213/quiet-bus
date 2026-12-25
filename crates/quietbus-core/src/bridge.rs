@@ -36,14 +36,17 @@ pub struct BridgeConfig {
     /// Interleaved channels on both sides, 1 or 2.
     pub channels: usize,
     /// Average audio left waiting after each read, in milliseconds. It must
-    /// cover one full block of the writer plus how late callbacks can be.
+    /// cover the writer's whole block, plus how late callbacks can be, plus
+    /// 0.25 ms of slack. This is the whole figure: the block is part of it, and
+    /// `input_block` below is not added to it.
     ///
-    /// Half a block is not enough. The reader starts right after a write, when
-    /// the queue is fullest. Later, drift can move a read from just after a
-    /// write to just before it, which takes away a whole block at once.
+    /// Half a block is not enough. The bridge starts right after a write with
+    /// only this much waiting, and the next write is a whole block away. Later,
+    /// drift can move a read from just after a write to just before it, which
+    /// takes away a whole block at once.
     ///
     /// A target below one `input_block` is raised to it. That leaves no room
-    /// for late callbacks, so add your own.
+    /// for late callbacks, so include your own.
     pub target_ms: f32,
     /// Frames the writer's device delivers at once, at `input_rate`.
     pub input_block: usize,

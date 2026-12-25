@@ -13,30 +13,37 @@ Quietbus is a light audio mixer. On Windows it does two jobs:
 
 ## Where things stand
 
-The Windows code was written on a Mac. There it can be compiled and linted for
-Windows, but **never linked or run**. The rules that need no Windows call do have
-tests, and those pass on the Mac. Your job is to run it all on real hardware, fix
-what breaks and record the measurements below.
+The code links and runs on a real Windows 11 PC. The output half works on real
+devices. **No microphone and no virtual cable have been tried yet**, so the mic
+path and app capture are still unproven. Your job is to finish that, fix what
+breaks and record the measurements below.
 
 | Piece | File in `crates/quietbus-windows/src` | State |
 |---|---|---|
-| Devices and virtual cables | `devices.rs`, `cables.rs` | compiles only |
-| Apps with audio | `apps.rs`, `processes.rs`, `sessions.rs`, `app_identity.rs` | compiles only |
-| Noticing changes | `watch.rs` | compiles only |
-| Opening devices and trying again | `wasapi.rs`, `control.rs`, `threads.rs`, `com.rs` | compiles only |
-| Buffer sizes, delay and health | `timing.rs`, `fill.rs`, `health.rs`, `wire.rs` | compiles only |
-| Mic path and permission | `mic.rs`, `capture.rs`, `render.rs`, `consent.rs` | compiles only |
-| App audio | `bus.rs`, `strip.rs`, `loopback.rs`, `mixer.rs`, `routing.rs`, `strip_health.rs` | compiles only |
-| Hardware probe | `examples/probe.rs` | compiles only |
-| Test runner | `examples/stream.rs` | compiles only |
-| Installer | `packaging/windows` | compiles only |
+| Devices | `devices.rs` | runs on real hardware |
+| Virtual cables | `cables.rs` | compiles only: no cable was installed |
+| Apps with audio | `apps.rs`, `processes.rs`, `sessions.rs`, `app_identity.rs` | runs, but the names it finds were not checked |
+| Noticing changes | `watch.rs` | runs, but no change was tried |
+| Opening devices and trying again | `wasapi.rs`, `control.rs`, `threads.rs`, `com.rs` | runs on real outputs; no replug was tried |
+| Buffer sizes, delay and health | `timing.rs`, `fill.rs`, `health.rs`, `wire.rs` | runs on real outputs |
+| Mic path | `mic.rs`, `capture.rs` | compiles only |
+| Permission | `consent.rs` | reads the right answer when allowed |
+| App audio, output half | `bus.rs`, `render.rs`, `mixer.rs` | runs on real hardware |
+| App audio, capture half | `strip.rs`, `loopback.rs`, `routing.rs`, `strip_health.rs` | compiles only |
+| Noise removal on CPU or GPU | `noise.rs`, `quietbus-rnnoise`, `quietbus-hip` | runs on real hardware with generated sound, never with a mic |
+| Hardware probe | `examples/probe.rs` | the part that only reads runs |
+| Test runner | `examples/stream.rs` | `list` and `tone` run; the rest compiles only |
+| Installer | `packaging/windows` | CI builds, installs, updates and removes it; no person has used it |
 
 Update this table whenever a state changes. The states are: stub, compiles only,
 runs on real hardware.
 
-Not built yet: a mixer window that uses this backend, the CI job for the installer
-(ready to paste from [its README](../packaging/windows/README.md)), the licence
-notices of the Rust libraries in the installer, and an icon inside the program.
+Not built yet: a mixer window that uses this backend. It should call
+`quietbus_windows::noise_removal` in its `ProcessorFactory`, as
+`examples/stream/noise.rs` does.
+
+After a change to the dependencies, run `packaging\windows\notices.ps1` and commit
+the result. CI fails if you forget.
 
 ## Set up the PC
 
@@ -59,17 +66,16 @@ notices of the Rust libraries in the installer, and an icon inside the program.
    cargo run -p quietbus
    ```
 
-   If `crates/quietbus-windows/examples/stream.rs` is missing, this work is not on
-   `main` yet: run `git switch windows/backend` first. `cargo test` is the first
-   time the Windows code is linked, so expect that errors may start here.
+   On a drive without file owners, such as exFAT, Git refuses to work until you
+   follow the advice it prints.
 
 ## Prompt for the Windows session
 
 ```text
 You are taking over the Windows half of Quietbus, a very light real-time audio
 mixer in Rust. Read CLAUDE.md, docs/WINDOWS.md, docs/DECISIONS.md and
-crates/quietbus-core/src/platform.rs. You are on the real Windows PC, and the
-existing Windows code has only ever been compiled, never run. Work through
+crates/quietbus-core/src/platform.rs. You are on the real Windows PC. The output
+half is tested, the mic path and app capture have never run. Work through
 "Test in this order" in docs/WINDOWS.md. Fix what fails, record every
 measurement in that file, and open one pull request per step. Read "Known risks"
 there before you change code. Ask me before you use my microphone, play sound or
@@ -101,6 +107,13 @@ cargo run --release -p quietbus-windows --example stream -- list
 - If VB-CABLE is not found, compare the adapter name, printed in brackets after
   "CABLE Input", with the names in `cables.rs`.
 - Unplug the interface, run it again, plug it back in and run it again.
+- Play a quiet tone on each output. It must say `PASSED`, and you must hear it. With
+  `--silent --times 50`, the handles and threads it prints must not keep growing:
+
+  ```powershell
+  cargo run --release -p quietbus-windows --example stream -- tone --output Speakers
+  ```
+
 - Rename "CABLE Input" in the Sound settings. The cable is still found.
 
 ### 2. Mic path
@@ -130,6 +143,9 @@ cargo run --release -p quietbus-windows --example stream -- mic --input Scarlett
   ```powershell
   cargo run --release -p quietbus-windows --example stream -- mic --input Scarlett --seconds 2 --times 50
   ```
+
+- Add `--noise cpu`, then `--noise gpu`. The voice is clean and the delay grows by
+  about 20 ms, or 30 ms on the GPU. The last line says where it ran.
 
 ### 3. Long run
 
@@ -203,7 +219,8 @@ game added as well is not heard twice.
 
 ### 8. Installer
 
-Install [NSIS 3](https://nsis.sourceforge.io/Download), then:
+CI builds the installer, installs it, updates it and removes it on every pull
+request. To do it by hand, install [NSIS 3](https://nsis.sourceforge.io/Download), then:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\windows\test-build.ps1
@@ -225,19 +242,21 @@ These need the mixer window or a small addition to the test runner:
 
 ## Measurements to fill in
 
-The probe fills in most of this table. Its Windows code has never run, so check
-its first results by ear and eye. It shares only the cable rules with the backend,
-so a good probe result does not prove that the backend works.
+The probe fills in most of this table. Only the part that reads has run, so check
+the first results of the others by ear and eye. It shares only the cable rules with
+the backend, so a good probe result does not prove that the backend works.
 
 ```powershell
 # Reads only: Windows build, devices, periods, cables, driver signer.
 cargo run --release -p quietbus-windows --example probe
 # Delay of VB-CABLE. PLAYS quiet clicks. No other app may record from the cable.
 cargo run --release -p quietbus-windows --example probe -- --click
-# Delay of the mic path. RECORDS while you clap about every two seconds.
+# Delay of the mic path. RECORDS the mic and the cable while you clap about every
+# two seconds. Add --mic and part of a name to pick the input.
 # Start the mic path from step 2 in another window first.
 cargo run --release -p quietbus-windows --example probe -- --mic-delay
-# Volume and mute. PLAYS a quiet tone and changes the probe's own volume.
+# Volume and mute. PLAYS a quiet tone, RECORDS it from the output and changes the
+# probe's own volume.
 cargo run --release -p quietbus-windows --example probe -- --loopback-tone --change-volume
 # Discord voice. RECORDS while someone else talks in the call.
 cargo run --release -p quietbus-windows --example probe -- --loopback discord
@@ -245,17 +264,20 @@ cargo run --release -p quietbus-windows --example probe -- --loopback discord
 cargo run --release -p quietbus-windows --example probe -- --cpu 1234
 ```
 
-- `--click` should return about 20 clicks and 0 gaps.
+- `--click` should return about 20 clicks and 0 gaps. A delay of 250 ms or more, or
+  other sound in the cable, gives an error.
 - After `--change-volume`, check in the volume mixer that the volume came back.
   Repeat it once and press Ctrl+C halfway: it must come back then too.
-- The goals are under 10 ms added by the mic path and 1-2% CPU.
+- The goals are under 10 ms added by the mic path and 1-2% CPU. An interface that
+  only offers 10 ms periods cannot meet the first one in shared mode.
 - Remove personal device names before you commit the results.
 
 Give the PC, Windows version and command with every number.
 
 | Question | Result |
 |---|---|
-| Smallest shared-mode period the audio interface reports | |
+| Smallest shared-mode period the audio interface reports | 10 ms, on a Focusrite USB interface and on a monitor. The PC's own digital output: 2.7 ms (PC A, `probe`) |
+| Delay that Quietbus adds in the output, calculated | 13.8 ms on the Focusrite, 4.6 ms on the digital output (PC A, `stream tone`) |
 | Delay from mic to cable, from a click recorded through both paths | |
 | Delay VB-CABLE adds at 48 kHz | |
 | CPU use of the mic path, idle and during a game | |
@@ -263,6 +285,41 @@ Give the PC, Windows version and command with every number.
 | Is loopback taken before or after the app's volume and mute? | |
 | Who signed the VB-CABLE driver, and does Windows 11 load it? | |
 | Do your anti-cheat games accept VB-CABLE? | |
+
+PC A: i5-10600K, 32 GB, RX 6900 XT, driver 32.0.21045, Windows 11 Pro build 26300.
+It was not idle during any measurement.
+
+### Output
+
+- A Focusrite USB interface takes two 10 ms blocks at once when it starts and wakes
+  up to 24 ms later. That made a gap in 15 of 15 starts. The output now plays silence
+  for its first five wakes, and 50 of 50 starts had no gap
+  (`stream tone --silent --seconds 1 --times 50`). Handles went from 167 to 172 and
+  threads stayed at 8.
+- The bridge between two clocks used to hold too little for a device with 10 ms
+  blocks: 465 dropouts in 10 simulated seconds, now none (`cargo test`).
+
+### Noise removal on the CPU or an AMD GPU
+
+`quietbus-hip` uses only the HIP runtime that AMD's display driver installs. No
+ROCm SDK is needed. Without a GPU, or when it is late too often, the CPU takes over.
+
+RNNoise on PC A, one 10 ms hop at a time for 2,000 hops, with
+`cargo run --release -p quietbus-hip --example hip_bench`:
+
+| | Median | p99 | Worst | Processor time |
+|---|---|---|---|---|
+| GPU, whole round trip | 1.53 ms | 2.31 ms | 2.62 ms | 7.8% of one core, with the CPU check in the same program |
+| CPU, network only | 0.11 ms | 0.16 ms | 0.23 ms | not measured by itself |
+
+- Both give exactly the same result. **The CPU stays the default**: this model is so
+  small that starting work on the GPU costs more than the work. The GPU path is for
+  larger models later, and experimental until then.
+- The GPU also adds 10 ms of delay, because it runs on a thread of its own.
+- One earlier run, with other builds running, had 1 late hop in 3,000. A late hop is
+  done again on the CPU.
+- Not tested: a game on the same GPU, several GPUs, a driver that hangs or is updated
+  while in use, and drivers older than HIP 6.4.
 
 ## Known risks
 
@@ -274,7 +331,7 @@ Start here when something fails. Most likely first:
    sample records 16-bit at 44.1 kHz. Quietbus asks for 32-bit float at 48 kHz and
    assumes a 10 ms period. Neither is tested.
 3. **Delay.** If the interface or the cable only offers 10 ms periods, the 10 ms
-   goal is unlikely to be met. The printed delay is calculated from buffer sizes.
+   goal cannot be met. The printed delay is calculated from buffer sizes.
    It leaves out converters, drivers and the cable's own delay.
 4. **Slow outputs.** An output that plays nothing for about a second is opened
    again. A Bluetooth headset that needs longer to start could be reopened over
@@ -282,16 +339,20 @@ Start here when something fails. Most likely first:
 5. **Growing and shrinking delay.** After a gap the output keeps more audio
    waiting. It gives that up in steps, each after 30 seconds of playing, unless
    late wakes still use it. These values in `fill.rs` are guesses.
-6. **Dropout counts.** One long stall can count more than once, because the
+6. **Margins and retries.** In `timing.rs`, the 1.5 ms margin and the rule that a
+   capture period over 3 ms waits in full are not measured. A mic that sends nothing
+   for about two seconds is opened again. A strip gives up after about nine seconds
+   of failed attempts.
+7. **Dropout counts.** One long stall can count more than once, because the
    microphone, the bridge between the clocks and the output each notice it.
-7. **Privacy settings.** Windows may send plain silence instead of an error when
+8. **Privacy settings.** Windows may send plain silence instead of an error when
    the microphone is blocked. The permission it reports to a desktop app may also
    be wrong.
-8. **Sound effects of the PC maker** may still apply to the mic, because raw
+9. **Sound effects of the PC maker** may still apply to the mic, because raw
    capture mode is not used.
-9. **A device you pick yourself is respected**, even the mic's cable. Then the call
+10. **A device you pick yourself is respected**, even the mic's cable. Then the call
    hears every app. Decide whether the UI should refuse it.
-10. **Allocation on audio threads** was checked by reading, not by a test. The
+11. **Allocation on audio threads** was checked by reading, not by a test. The
     Windows loops have no allocation test yet.
 
 A cable of our own could replace VB-CABLE one day. See

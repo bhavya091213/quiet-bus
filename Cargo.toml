@@ -37,3 +37,5 @@ quietbus-windows = { path = "crates/quietbus-windows" }
 quietbus-denoise = { path = "crates/quietbus-denoise" }
 quietbus-neural = { path = "crates/quietbus-neural" }
 quietbus-noise = { path = "crates/quietbus-noise" }
+quietbus-rnnoise = { path = "crates/quietbus-rnnoise" }
+quietbus-hip = { path = "crates/quietbus-hip" }

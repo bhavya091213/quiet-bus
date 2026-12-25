@@ -6,6 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::f64::consts::PI;
 use std::ops::Range;
+use std::thread;
 
 use quietbus_core::bridge::{clock_bridge, BridgeConfig};
 
@@ -37,16 +38,20 @@ const LEVEL: f64 = 0.5;
 const TARGET_MS: f32 = 3.0;
 const WRITE_BLOCK: usize = 128;
 const READ_BLOCK: usize = 144;
+/// Lateness of callbacks in the tests of the target rule.
+const LATE_MS: f64 = 0.5;
 
 struct Sim {
     config: BridgeConfig,
-    write_block: usize,
-    read_block: usize,
-    /// Each callback runs late by a random part of this.
-    lateness_ms: f64,
     /// How fast the writer's clock runs compared with the reader's.
     ppm: f64,
     seconds: f64,
+    write_block: usize,
+    read_block: usize,
+    /// How long after the read clock starts the write clock does, in seconds.
+    write_offset: f64,
+    /// Every callback runs up to this much late, in milliseconds.
+    late_ms: f64,
     writer_stall: Range<f64>,
     reader_stall: Range<f64>,
 }
@@ -70,20 +75,21 @@ fn sim(input_rate: f32, channels: usize, ppm: f64, seconds: f64) -> Sim {
             input_block: WRITE_BLOCK,
             max_block: 256,
         },
-        write_block: WRITE_BLOCK,
-        read_block: READ_BLOCK,
-        lateness_ms: 0.0,
         ppm,
         seconds,
+        write_block: WRITE_BLOCK,
+        read_block: READ_BLOCK,
+        write_offset: 0.0,
+        late_ms: 0.0,
         writer_stall: 0.0..0.0,
         reader_stall: 0.0..0.0,
     }
 }
 
-/// Repeatable random numbers from 0.0 to 1.0 (a 64-bit xorshift).
-struct Random(u64);
+/// Repeatable numbers from 0.0 to 1.0, so that every run is the same.
+struct Noise(u64);
 
-impl Random {
+impl Noise {
     fn next(&mut self) -> f64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -98,18 +104,18 @@ impl Sim {
         let (mut writer, mut reader) = clock_bridge(self.config).unwrap();
         let monitor = reader.monitor();
         let write_rate = f64::from(self.config.input_rate) * (1.0 + self.ppm * 1.0e-6);
-        let (write_block, read_block) = (self.write_block, self.read_block);
-        let mut input = vec![0.0_f32; write_block * channels];
-        let mut output = vec![0.0_f32; read_block * channels];
-        let mut random = Random(0x9E37_79B9_7F4A_7C15);
-        let mut late = || random.next() * self.lateness_ms * 0.001;
-        let (mut write_late, mut read_late) = (late(), late());
+        let mut input = vec![0.0_f32; self.write_block * channels];
+        let mut output = vec![0.0_f32; self.read_block * channels];
         let (mut written, mut read) = (0, 0);
+        let mut noise = Noise(0x9E37_79B9_7F4A_7C15);
+        let mut late = || noise.next() * self.late_ms * 0.001;
+        let (mut write_late, mut read_late) = (late(), late());
         let (mut bend, mut peak, mut last) = (0.0_f64, 0.0_f64, [0.0_f64; 2]);
         let mut delay = (f32::MAX, 0.0_f32);
         let allocations = ALLOCATIONS.with(Cell::get);
         loop {
-            let write_at = (written + write_block) as f64 / write_rate + write_late;
+            let write_at =
+                self.write_offset + (written + self.write_block) as f64 / write_rate + write_late;
             let read_at = read as f64 / 48_000.0 + read_late;
             if read_at >= self.seconds {
                 break;
@@ -123,11 +129,11 @@ impl Sim {
                 if !self.writer_stall.contains(&write_at) {
                     writer.write(&input);
                 }
-                written += write_block;
+                written += self.write_block;
                 write_late = late();
                 continue;
             }
-            read += read_block;
+            read += self.read_block;
             read_late = late();
             if self.reader_stall.contains(&read_at) {
                 continue;
@@ -200,7 +206,7 @@ fn ten_minutes_from_44100_to_48000() {
     assert_ten_clean_minutes(44_100.0, 1, -200.0);
 }
 
-/// Runs the smallest target the documentation allows: one block plus lateness.
+/// Runs one block plus lateness, without the slack that the documentation adds.
 fn assert_smallest_target_is_clean(ppm: f64) {
     const LATENESS_MS: f64 = 0.3;
     for (write_block, read_block) in [(128, 128), (256, 256), (480, 480), (480, 128), (512, 128)] {
@@ -208,7 +214,7 @@ fn assert_smallest_target_is_clean(ppm: f64) {
         let mut sim = sim(48_000.0, 1, ppm, 120.0);
         sim.write_block = write_block;
         sim.read_block = read_block;
-        sim.lateness_ms = LATENESS_MS;
+        sim.late_ms = LATENESS_MS;
         sim.config.input_block = write_block;
         sim.config.max_block = write_block.max(read_block);
         sim.config.target_ms = (write_block as f64 / 48.0 + LATENESS_MS) as f32;
@@ -276,6 +282,67 @@ fn a_stall_costs_one_dropout_and_no_lasting_delay() {
         assert_eq!(heard.dropouts, 1, "{:?}", sim.writer_stall);
         assert!(heard.delay.1 < TARGET_MS + 2.0, "{} ms", heard.delay.1);
         assert!(heard.bend < 0.15, "bend {}", heard.bend);
+    }
+}
+
+/// Most dropouts in one run at -50, 0 and +50 ppm, from five starting points.
+/// Together the runs pass through every timing between the two callbacks.
+/// `input_block` is what the bridge is told, which sets its lowest target.
+fn worst_dropouts(
+    (write_block, input_block): (usize, usize),
+    read_block: usize,
+    target_ms: f64,
+) -> u64 {
+    let from_every_start = |ppm: f64| {
+        let dropouts = (0..5).map(|start| {
+            let base = sim(48_000.0, 1, ppm, 40.0);
+            let sim = Sim {
+                config: BridgeConfig {
+                    target_ms: target_ms as f32,
+                    input_block,
+                    max_block: write_block.max(read_block),
+                    ..base.config
+                },
+                write_block,
+                read_block,
+                write_offset: (write_block * start) as f64 / 5.0 / 48_000.0,
+                late_ms: LATE_MS,
+                ..base
+            };
+            sim.run().dropouts
+        });
+        dropouts.max().unwrap()
+    };
+    thread::scope(|scope| {
+        let runs = [-50.0, 0.0, 50.0].map(|ppm| scope.spawn(move || from_every_start(ppm)));
+        runs.map(|run| run.join().unwrap()).into_iter().max()
+    })
+    .unwrap()
+}
+
+/// The rule in the docs of `BridgeConfig::target_ms`.
+#[test]
+fn a_whole_write_block_waiting_is_enough() {
+    for write_block in [128, 480] {
+        let target_ms = write_block as f64 / 48.0 + LATE_MS + 0.25;
+        for read_block in [128, 160, 480] {
+            let dropouts = worst_dropouts((write_block, write_block), read_block, target_ms);
+            assert_eq!(dropouts, 0, "writes {write_block}, reads {read_block}");
+        }
+    }
+}
+
+/// Why the rule asks for a whole block. The bridge starts right after a write,
+/// and equal blocks drift past each other, so either can use up a whole one. The
+/// bridge is told a block of one frame here, or it would raise the target itself.
+#[test]
+fn half_a_write_block_waiting_runs_dry() {
+    for write_block in [128, 480] {
+        let target_ms = write_block as f64 / 96.0 + LATE_MS;
+        for read_block in [128, 160, 480] {
+            let dropouts = worst_dropouts((write_block, 1), read_block, target_ms);
+            assert!(dropouts > 0, "writes {write_block}, reads {read_block}");
+        }
     }
 }
 

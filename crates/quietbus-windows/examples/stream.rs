@@ -1,4 +1,5 @@
-//! Runs the mic path or the app bus without the app, to test them on a PC.
+//! Runs the mic path, the app bus or only its output without the app, to test
+//! them on a PC.
 //!
 //! Run `cargo run --release -p quietbus-windows --example stream -- --help`.
 
@@ -7,12 +8,26 @@
 
 #[path = "stream/args.rs"]
 mod args;
+#[cfg(windows)]
+#[path = "stream/noise.rs"]
+mod noise;
+#[path = "probe/pick.rs"]
+mod pick;
+#[path = "stream/play_tone.rs"]
+mod play_tone;
+#[path = "stream/tone.rs"]
+mod tone;
+#[path = "stream/usage.rs"]
+mod usage;
+#[path = "stream/verdict.rs"]
+mod verdict;
 
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use args::{pick, Command, Options};
+use args::{Command, Options};
+use pick::pick;
 use quietbus_core::platform::{
     ActiveStream, AppBus, AppSource, Device, Direction, MicRoute, OutputTarget, Platform,
     PlatformError, ProcessorFactory, StreamState, StreamStats,
@@ -53,6 +68,9 @@ fn run(platform: &dyn Platform, options: &Options) -> Result<(), String> {
     println!("process id: {}", std::process::id());
     if options.command == Command::List {
         return list(platform);
+    }
+    if options.command == Command::Tone {
+        return play_tone::play_tone(platform, options);
     }
     for round in 1..=options.times {
         if options.times > 1 {
@@ -111,6 +129,14 @@ fn mic(platform: &dyn Platform, options: &Options) -> Result<(), String> {
         input_channel: options.channel,
         virtual_mic: cable.playback.id,
     };
+    #[cfg(windows)]
+    if let Some(compute) = options.noise {
+        let (processor, report) = noise::removal(compute);
+        let stream = platform.start_mic(route, processor).map_err(text)?;
+        let watched = watch(options, vec![("mic".into(), stream)]);
+        println!("{}", report.describe());
+        return watched;
+    }
     let stream = platform.start_mic(route, unchanged()).map_err(text)?;
     watch(options, vec![("mic".into(), stream)])
 }
@@ -126,17 +152,7 @@ fn apps(platform: &dyn Platform, options: &Options) -> Result<(), String> {
                 .ok_or("there is no second cable for app audio")?
         }
     };
-    let output = match &options.output {
-        Some(name) => {
-            let outputs = devices(platform, Direction::Output)?;
-            let id = pick("output", outputs, name, |device| &device.name)?.id;
-            OutputTarget::Device {
-                id,
-                first_channel: None,
-            }
-        }
-        None => OutputTarget::SystemDefault,
-    };
+    let output = output_target(platform, options)?;
     println!("app cable: {}", cable.playback.name);
     let sources = if options.command == Command::Cable {
         let source = AppSource::Cable(cable.recording.id.clone());
@@ -162,6 +178,18 @@ fn apps(platform: &dyn Platform, options: &Options) -> Result<(), String> {
     watch(options, streams)
 }
 
+fn output_target(platform: &dyn Platform, options: &Options) -> Result<OutputTarget, String> {
+    let Some(name) = &options.output else {
+        return Ok(OutputTarget::SystemDefault);
+    };
+    let outputs = devices(platform, Direction::Output)?;
+    let id = pick("output", outputs, name, |device| &device.name)?.id;
+    Ok(OutputTarget::Device {
+        id,
+        first_channel: None,
+    })
+}
+
 /// Prints what the streams report until the time is up or one of them ends.
 fn watch(
     options: &Options,
@@ -177,14 +205,7 @@ fn watch(
             .collect();
         if now != seen || second % REPORT_SECONDS == 0 {
             for (name, stream) in &streams {
-                let stats = stream.stats();
-                println!(
-                    "{:>5} s  {name}: {:?}, {} dropouts, {:.1} ms",
-                    started.elapsed().as_secs(),
-                    stream.state(),
-                    stats.dropouts,
-                    stats.latency_ms
-                );
+                print_health(started.elapsed(), name, stream.state(), stream.stats());
             }
         }
         let ended = now.iter().find_map(|(state, _)| match state {
@@ -205,6 +226,15 @@ fn watch(
         thread::sleep(Duration::from_secs(1));
     }
     Ok(())
+}
+
+fn print_health(time: Duration, name: &str, state: StreamState, stats: StreamStats) {
+    println!(
+        "{:>5} s  {name}: {state:?}, {} dropouts, {:.1} ms",
+        time.as_secs(),
+        stats.dropouts,
+        stats.latency_ms
+    );
 }
 
 fn devices(platform: &dyn Platform, direction: Direction) -> Result<Vec<Device>, String> {

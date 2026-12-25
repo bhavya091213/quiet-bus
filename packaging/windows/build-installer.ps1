@@ -3,8 +3,10 @@
 Builds target\windows\Quietbus-<version>-x64-setup.exe. Installs nothing.
 .PARAMETER Executable
 Packages this finished x64 program instead of building one with cargo.
+.PARAMETER OutputFolder
+Puts the program and the installer here instead of in target\windows.
 #>
-param([string]$Executable)
+param([string]$Executable, [string]$OutputFolder)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -60,6 +62,15 @@ function Assert-Executable([string]$Path) {
     }
 }
 
+# The licences of Rust's own standard library, which is part of the program too.
+function Find-RustNotices {
+    $sysroot = & rustc --print sysroot
+    if ($LASTEXITCODE -ne 0) { throw 'rustc failed.' }
+    $path = Join-Path $sysroot 'share/doc/rust/COPYRIGHT-library.html'
+    if (-not (Test-Path -LiteralPath $path)) { throw "Rust's licences are missing: $path. Update Rust with rustup." }
+    return $path
+}
+
 function Find-MakeNsis {
     if ($env:QUIETBUS_MAKENSIS) { return $env:QUIETBUS_MAKENSIS }
     $onPath = Get-Command makensis -CommandType Application -ErrorAction SilentlyContinue |
@@ -72,6 +83,7 @@ function Find-MakeNsis {
 
 # Check everything that can fail quickly before the slow build.
 $makeNsis = Find-MakeNsis
+$rustNotices = Find-RustNotices
 $signing = Test-SigningRequested
 if ($signing) {
     Find-SignTool | Out-Null
@@ -83,8 +95,8 @@ $workspace = Get-Workspace
 $package = $workspace.packages | Where-Object { $_.name -eq $binary }
 if (-not $package) { throw "There is no crate named '$binary'. Check QUIETBUS_BINARY." }
 $version = $package.version
-$out = Join-Path $workspace.target_directory 'windows'
-New-Item -ItemType Directory -Force $out | Out-Null
+if (-not $OutputFolder) { $OutputFolder = Join-Path $workspace.target_directory 'windows' }
+$out = (New-Item -ItemType Directory -Force $OutputFolder).FullName
 
 $source = if ($Executable) { (Resolve-Path -LiteralPath $Executable).Path }
 else { Invoke-CargoBuild $binary $workspace.target_directory }
@@ -101,6 +113,8 @@ $nsisOptions = @(
     "-DAPP_EXE=$program",
     "-DAPP_ICON=$(Join-Path $PSScriptRoot 'Quietbus.ico')",
     "-DLICENSE_FILE=$(Join-Path $repo 'LICENSE')",
+    "-DNOTICES_FILE=$(Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt')",
+    "-DRUST_NOTICES_FILE=$rustNotices",
     "-DVERSION=$version",
     "-DVERSION_QUAD=$(($version -split '[-+]')[0]).0",
     "-DOUT_FILE=$installer"

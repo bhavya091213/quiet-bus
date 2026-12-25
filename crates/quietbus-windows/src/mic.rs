@@ -31,7 +31,7 @@ pub(crate) fn start(
     processor: ProcessorFactory,
 ) -> Result<Box<dyn ActiveStream>, PlatformError> {
     // The virtual mic must never hear itself.
-    reject_mic_feedback(&devices::cables()?, &route.input, &route.virtual_mic)?;
+    reject_mic_feedback(&devices::endpoints()?, &route.input, &route.virtual_mic)?;
     let quit = Arc::new(Event::latch()?);
     let health = Arc::new(Health::default());
     let (opened, first_outcome) = sync_channel(1);

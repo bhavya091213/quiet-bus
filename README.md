@@ -77,6 +77,7 @@ too, and a harmful plugin could then use the app's microphone access.
 | `quietbus-ui` | The window, and the program inside Quietbus.app. |
 | `quietbus-plugins` | VST3 hosting and the scanner. Not joined to the mixer yet. |
 | `quietbus-neural`, `quietbus-denoise` | The voice models and the room profile. |
+| `quietbus-rnnoise`, `quietbus-hip` | RNNoise for the Windows backend, on the CPU or an AMD GPU. |
 | `quietbus-eval` | Compares noise removal choices on generated sound. |
 | `quietbus` | A small command-line program for trying the mic path. |
 

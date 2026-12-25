@@ -1,6 +1,6 @@
 # Checks build-installer.ps1 with stand-ins for the program and signtool. Runs
 # on any system that has PowerShell, cargo and NSIS, and never starts what it
-# builds. It replaces target/windows/Quietbus.exe and the installer there.
+# builds. Everything it writes goes to a temporary folder.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -23,6 +23,10 @@ function New-Program([string]$Name, [int]$Machine, [string]$Text) {
     return $path
 }
 
+function Invoke-Build([string]$Program) {
+    & $build -Executable $Program -OutputFolder (Join-Path $work 'out')
+}
+
 function Assert-Fails([string]$Expected, [scriptblock]$Action) {
     try { & $Action | Out-Null }
     catch {
@@ -39,28 +43,29 @@ $fakeSignTool = Join-Path $work 'signtool.ps1'
 Set-Content -LiteralPath $fakeSignTool "Add-Content -LiteralPath '$log' (`$args -join ' '); exit 0"
 $thumbprint = 'ab' * 20
 
-Assert-Fails 'not an x64 Windows program' { & $build -Executable (New-Program 'arm.exe' 0xAA64 '') }
+Assert-Fails 'not an x64 Windows program' { Invoke-Build (New-Program 'arm.exe' 0xAA64 '') }
 Assert-Fails 'Visual C++ runtime' {
-    & $build -Executable (New-Program 'crt.exe' 0x8664 'VCRUNTIME140.dll')
+    Invoke-Build (New-Program 'crt.exe' 0x8664 'VCRUNTIME140.dll')
 }
 
-& $build -Executable $good
+Invoke-Build $good
 if (Test-Path $log) { throw 'An unsigned build called signtool.' }
-Write-Host 'ok: builds without signing'
+if (-not (Test-Path (Join-Path $work 'out/*-setup.exe'))) { throw 'There is no installer in the chosen folder.' }
+Write-Host 'ok: builds without signing, in the chosen folder'
 
 $env:QUIETBUS_SIGNTOOL = $fakeSignTool
 $env:QUIETBUS_SIGN_THUMPRINT = $thumbprint
-Assert-Fails 'Set QUIETBUS_SIGN_THUMBPRINT' { & $build -Executable $good }
+Assert-Fails 'Set QUIETBUS_SIGN_THUMBPRINT' { Invoke-Build $good }
 $env:QUIETBUS_SIGN_THUMPRINT = $null
 $env:QUIETBUS_SIGN_THUMBPRINT = 'abc'
-Assert-Fails '40 hex digits' { & $build -Executable $good }
+Assert-Fails '40 hex digits' { Invoke-Build $good }
 $env:QUIETBUS_SIGN_THUMBPRINT = $null
 $env:QUIETBUS_SIGN_DLIB = $good
-Assert-Fails 'QUIETBUS_SIGN_METADATA is not set' { & $build -Executable $good }
+Assert-Fails 'QUIETBUS_SIGN_METADATA is not set' { Invoke-Build $good }
 $env:QUIETBUS_SIGN_DLIB = $null
 
 $env:QUIETBUS_SIGN_THUMBPRINT = $thumbprint
-& $build -Executable $good
+Invoke-Build $good
 $calls = @(Get-Content -LiteralPath $log)
 if ($calls.Count -ne 3) { throw "Expected 3 signatures, got $($calls.Count): $calls" }
 if ($calls[0] -notlike '*Quietbus.exe' -or $calls[2] -notlike '*-setup.exe') {
@@ -69,7 +74,9 @@ if ($calls[0] -notlike '*Quietbus.exe' -or $calls[2] -notlike '*-setup.exe') {
 Write-Host 'ok: signs the program, then the uninstaller, then the installer'
 
 Set-Content -LiteralPath $fakeSignTool 'exit 1'
-Assert-Fails 'signtool failed' { & $build -Executable $good }
+Assert-Fails 'signtool failed' { Invoke-Build $good }
 $env:QUIETBUS_SIGN_THUMBPRINT = $null
 $env:QUIETBUS_SIGNTOOL = $null
 Write-Host 'All build checks passed.'
+# The fake signtool above failed on purpose, and CI passes its exit code on.
+exit 0

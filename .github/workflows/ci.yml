@@ -84,3 +84,29 @@ jobs:
       # Keep in step with `rust-version` in Cargo.toml.
       - run: rustup toolchain install 1.96 --profile minimal
       - run: cargo +1.96 check --locked --workspace
+
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        # Windows PowerShell 5.1, which every Windows PC has.
+        shell: powershell
+    # No signing here: a pull request's code could misuse the certificate.
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal
+      - name: Check the licence notices
+        run: packaging/windows/notices.ps1 -Check
+      - run: choco install nsis --version 3.13.0 --yes --no-progress
+      - name: Test the build script
+        run: packaging/windows/test-build.ps1
+      - name: Build the installer
+        run: packaging/windows/build-installer.ps1
+      - name: Install, update and uninstall
+        run: packaging/windows/test-installer.ps1 (Get-Item target/windows/*-setup.exe).FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: target/windows/*-setup.exe
+          if-no-files-found: error

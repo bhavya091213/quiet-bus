@@ -5,8 +5,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::Media::Audio::{IAudioClock, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT};
 
 use super::com::{Com, Context, Res};
@@ -18,6 +19,8 @@ use crate::signal::{Click, CLICK_GAP_MS, CLICK_LEVEL, CLICK_MS};
 /// -40 dBFS.
 const TONE_LEVEL: f32 = 0.01;
 const TONE_HZ: f64 = 440.0;
+/// A device that takes no sound for this long has stalled.
+const STALL: Duration = Duration::from_secs(2);
 
 /// A started output that keeps two periods queued.
 struct Player {
@@ -26,6 +29,7 @@ struct Player {
     clock: IAudioClock,
     stream: Opened,
     queue: u32,
+    last_written: Instant,
 }
 
 impl Player {
@@ -52,18 +56,23 @@ impl Player {
                 clock,
                 stream,
                 queue,
+                last_written: Instant::now(),
             })
         }
     }
 
     /// Waits for room and fills it, one value per frame. Returns the frames
-    /// written. Does not allocate, lock or print.
-    fn fill(&self, mut next: impl FnMut() -> f32) -> windows::core::Result<u32> {
+    /// written, and fails once the device has stalled. Does not allocate, lock or
+    /// print.
+    fn fill(&mut self, mut next: impl FnMut() -> f32) -> windows::core::Result<u32> {
         self.stream.event.wait(WAIT_MS);
         // SAFETY: plain COM call on a started client.
         let waiting = unsafe { self.stream.client.GetCurrentPadding() }?;
         let room = self.queue.saturating_sub(waiting);
         if room == 0 {
+            if self.last_written.elapsed() > STALL {
+                return Err(ERROR_TIMEOUT.into());
+            }
             return Ok(0);
         }
         // SAFETY: at most `queue - waiting` frames, which the buffer has free.
@@ -80,6 +89,7 @@ impl Player {
             }
             self.service.ReleaseBuffer(room, 0)?;
         }
+        self.last_written = Instant::now();
         Ok(room)
     }
 
@@ -117,7 +127,7 @@ pub struct Played {
 
 /// Plays `count` clicks after one gap of silence, then two gaps of silence.
 pub fn clicks(id: &str, count: usize, epoch: Instant) -> Res<Played> {
-    let player = Player::start(id)?;
+    let mut player = Player::start(id)?;
     // SAFETY: plain COM call on a live object.
     let frequency = unsafe { player.clock.GetFrequency() }.context("reading the clock")?;
     let rate = f64::from(player.stream.rate);
@@ -182,7 +192,7 @@ impl Tone {
         let (ready, opened) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             let _com = Com::start()?;
-            let player = Player::start(&id)?;
+            let mut player = Player::start(&id)?;
             let _ = ready.send(());
             let _priority = ProAudio::start();
             let step = std::f64::consts::TAU * TONE_HZ / f64::from(player.stream.rate);

@@ -64,6 +64,9 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 - Source: the [nnnoiseless](https://crates.io/crates/nnnoiseless) crate 0.5.2, a Rust
   port of <https://github.com/xiph/rnnoise>. Its weights are built into the crate.
+- `crates/quietbus-rnnoise` and `crates/quietbus-hip` hold ported code, and the
+  first also the weights. Their notices are in `LICENSE-RNNOISE` and
+  `NOTICE-RNNOISE` there.
 - Licence: BSD-3-Clause. Binary releases must include this notice.
 
 ```text
