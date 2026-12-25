@@ -40,7 +40,7 @@ jobs:
           restore-keys: check-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
 
   # Builds what a Mac user would install, signed ad hoc. It uses no secrets and
   # installs nothing.
