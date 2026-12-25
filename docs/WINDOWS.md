@@ -45,6 +45,29 @@ Not built yet: a mixer window that uses this backend. It should call
 After a change to the dependencies, run `packaging\windows\notices.ps1` and commit
 the result. CI fails if you forget.
 
+## Waiting for you
+
+Found by reading the code on the Mac. Both are in your folders, so the Mac session
+left them alone. Fix them before anyone gets an installer or measures a delay.
+
+1. **The installer leaves out two licences.** It now packages `quietbus-ui`, which
+   contains the DeepFilterNet3 model (MIT) and the Barlow font (OFL 1.1).
+   `notices.ps1` only collects Rust crates, so `THIRD-PARTY-NOTICES.txt` names
+   neither, and `notices.ps1 -Check` still passes. Install `THIRD_PARTY.md` and
+   `crates/quietbus-ui/ui/fonts/OFL.txt` as well: pass both paths from
+   `build-installer.ps1`, add `File` and `Delete` lines in `quietbus.nsi`, and add
+   both names to the list in `test-installer.ps1`.
+2. **App delay counts the output twice.** `StripHealth::stats` in
+   `strip_health.rs` adds the output's delay to the strip. The contract in
+   `platform.rs` says that a strip leaves it out, and the window and the command
+   line both add it again. With 10 ms of capture and 15 ms of output they show
+   40 ms, not 25 ms. Remove that addition, and the `output` field if nothing else
+   needs it, and add a test that a strip's delay leaves out the shared output.
+
+The window program now embeds `Quietbus.ico` in its own `build.rs`, as
+`quietbus.exe` does. That was not run on Windows: check that
+`test-installer.ps1` finds the icon.
+
 ## Set up the PC
 
 1. Install Git, [Rust](https://rustup.rs) and the Visual Studio Build Tools with

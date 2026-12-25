@@ -105,7 +105,22 @@ little between macOS versions). Allow Quietbus to record system audio, then quit
 again. For an app that is quiet, such as Discord while nobody talks, that message
 or "Playing silence" is normal. If your apps fall silent, turn **Mix apps** off.
 
-## 7. What to report
+## 7. Add a plugin
+
+Skip this if you have no VST3 effect. Quietbus looks in
+`/Library/Audio/Plug-Ins/VST3` and in the same folder inside your own `Library`.
+No commercial plugin has been tried yet. If one crashes, Quietbus stops with it.
+
+1. Click the microphone or an app to select it, then press **Add a plugin**.
+2. Wait until the search is done, then press **Add** beside an effect you trust.
+3. Press **Open** to see the plugin's own window, and change something you can
+   hear.
+4. Press the plugin's name to switch it off and on. Press **×** to remove it.
+
+If Quietbus closes unexpectedly, open it again. If it was within 10 seconds of the
+plugin starting, the plugin stays off until you press **Try again**.
+
+## 8. What to report
 
 The line at the bottom of the window shows most of this:
 
@@ -121,10 +136,6 @@ The line at the bottom of the window shows most of this:
 Add your Mac model, macOS version, microphone and headphones, and say whether
 the headphones use Bluetooth. Please also try unplugging your microphone and
 plugging it back in.
-
-VST3 plugins are new and no commercial one has been tried yet. Pick a strip,
-press "Add a plugin", add an effect you trust, then "Open" its window. If a
-plugin crashes, Quietbus stops with it.
 
 ## Undo everything
 
