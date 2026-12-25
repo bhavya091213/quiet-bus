@@ -3,8 +3,8 @@
 Builds one installer for Windows 11 on x64 PCs:
 `target\windows\Quietbus-<version>-x64-setup.exe`.
 
-> **Compiles only.** The installer has been built on a Mac, around a stand-in
-> program. Nobody has run it yet. See [Not tested yet](#not-tested-yet).
+> CI builds the installer with the real program, installs it, updates it and
+> removes it. No person has used it yet. See [Not tested yet](#not-tested-yet).
 
 ## Build it
 
@@ -89,8 +89,8 @@ These ran on a Mac with PowerShell 7.7.1 and NSIS 3.13:
 
 These need Windows:
 
-- [ ] `build-installer.ps1` and `test-installer.ps1`: the CI job runs both. Tick this
-      once it has passed.
+- [x] `build-installer.ps1` and `test-installer.ps1`: passed in the CI job, which
+      runs both
 - [ ] Every installer page, at 100% and 150% display scaling
 - [ ] The VB-CABLE page appears without the cable and is skipped with it. Repeat
       with only Voicemeeter installed: the page should appear.
