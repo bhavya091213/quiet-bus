@@ -2,7 +2,7 @@
 
 pub const HELP: &str = "\
 Runs one part of the Windows backend without the app, for docs/WINDOWS.md.
-The sound is passed on unchanged.
+mic, app and cable pass the sound on unchanged.
 
 cargo run --release -p quietbus-windows --example stream -- COMMAND [options]
 
@@ -10,15 +10,25 @@ cargo run --release -p quietbus-windows --example stream -- COMMAND [options]
   mic                   RECORDS your mic and plays it into the virtual mic
   app NAME...           captures apps that play into the app cable and PLAYS them
   cable                 captures everything in the app cable and PLAYS it
+  tone                  PLAYS a quiet 440 Hz tone on the output, to test it.
+                        Records nothing. Prints whether it passed
 
   --input TEXT          mic: the input whose name contains TEXT
   --jack N              mic: which jack of the interface, from 1
   --cable TEXT          app, cable: the app cable whose name contains TEXT
-  --output TEXT         app, cable: play here, not on the default output
+  --output TEXT         app, cable, tone: play here, not on the default output
   --remove-after N      app: removes the first app after N seconds
-  --seconds N           stops after N seconds, otherwise at Ctrl+C
-  --times N             starts and stops N times; needs --seconds
+  --silent              tone: does the same but plays only silence
+  --seconds N           stops after N seconds, otherwise at Ctrl+C.
+                        tone: 3 if not given, at most 30
+  --times N             starts and stops N times; needs --seconds.
+                        tone: at most 100, and counts handles and threads
   --help                this text";
+
+/// How long the tone plays unless told otherwise.
+pub const TONE_SECONDS: u64 = 3;
+const MAX_TONE_SECONDS: u64 = 30;
+const MAX_TONE_TIMES: u64 = 100;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Command {
@@ -28,6 +38,7 @@ pub enum Command {
     Mic,
     App,
     Cable,
+    Tone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +53,7 @@ pub struct Options {
     pub remove_after: Option<u64>,
     pub seconds: Option<u64>,
     pub times: u64,
+    pub silent: bool,
 }
 
 impl Default for Options {
@@ -56,6 +68,7 @@ impl Default for Options {
             remove_after: None,
             seconds: None,
             times: 1,
+            silent: false,
         }
     }
 }
@@ -70,6 +83,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
             Some("mic") => Command::Mic,
             Some("app") => Command::App,
             Some("cable") => Command::Cable,
+            Some("tone") => Command::Tone,
             Some(other) => return Err(format!("unknown command {other:?}; try --help")),
         },
         ..Options::default()
@@ -88,6 +102,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
             "--remove-after" => options.remove_after = Some(number(&arg, &value()?)?),
             "--seconds" => options.seconds = Some(number(&arg, &value()?)?),
             "--times" => options.times = number(&arg, &value()?)?,
+            // The other commands would play sound in spite of it.
+            "--silent" if options.command == Command::Tone => options.silent = true,
             name if options.command == Command::App && !name.starts_with("--") => {
                 options.apps.push(name.into());
             }
@@ -97,10 +113,28 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
     if options.command == Command::App && options.apps.is_empty() {
         return Err("app needs a name, as printed by the list command".into());
     }
+    if options.command == Command::Tone {
+        return limit_tone(options);
+    }
     if options.times > 1 && options.seconds.is_none() {
         return Err("--times needs --seconds".into());
     }
     Ok(options)
+}
+
+/// The tone always ends by itself.
+fn limit_tone(options: Options) -> Result<Options, String> {
+    let seconds = options.seconds.unwrap_or(TONE_SECONDS);
+    if seconds > MAX_TONE_SECONDS {
+        return Err(format!("tone plays for at most {MAX_TONE_SECONDS} seconds"));
+    }
+    if options.times > MAX_TONE_TIMES {
+        return Err(format!("tone starts at most {MAX_TONE_TIMES} times"));
+    }
+    Ok(Options {
+        seconds: Some(seconds),
+        ..options
+    })
 }
 
 /// A whole number from 1.
@@ -150,6 +184,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tone_always_ends() {
+        let tone = Options {
+            command: Command::Tone,
+            seconds: Some(3),
+            ..Options::default()
+        };
+        assert_eq!(run("tone"), Ok(tone.clone()));
+        let longest = Options {
+            output: Some("Scarlett".into()),
+            seconds: Some(30),
+            times: 100,
+            silent: true,
+            ..tone.clone()
+        };
+        let line = "tone --output Scarlett --seconds 30 --times 100 --silent";
+        assert_eq!(run(line), Ok(longest));
+        assert_eq!(run("tone --times 5"), Ok(Options { times: 5, ..tone }));
+    }
+
+    #[test]
     fn refuses_what_it_cannot_do() {
         for bad in [
             "play",
@@ -160,6 +214,13 @@ mod tests {
             "mic --input",
             "mic --seconds soon",
             "mic --times 5",
+            "mic --silent",
+            "tone 440",
+            "tone --level 0",
+            "tone --seconds 0",
+            "tone --seconds 31",
+            "tone --times 0",
+            "tone --times 101",
         ] {
             assert!(run(bad).is_err(), "{bad}");
         }
