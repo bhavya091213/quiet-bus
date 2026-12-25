@@ -36,7 +36,10 @@ pub struct BridgeConfig {
     /// Interleaved channels on both sides, 1 or 2.
     pub channels: usize,
     /// Average audio left waiting after each read, in milliseconds. It must
-    /// cover half of the writer's block plus how late callbacks can be.
+    /// cover the writer's whole block, plus how late callbacks can be, plus
+    /// 0.25 ms of slack. Half a block is not enough: the bridge starts right
+    /// after a write with only this much waiting, and the next write is a whole
+    /// block away.
     pub target_ms: f32,
     /// Largest callback of either device, in frames.
     pub max_block: usize,
