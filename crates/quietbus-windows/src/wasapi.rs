@@ -7,11 +7,11 @@ use quietbus_core::platform::{DeviceId, PlatformError};
 use windows::core::{Error, Interface, HRESULT, HSTRING};
 use windows::Win32::Foundation::{ERROR_NOT_FOUND, E_ACCESSDENIED, E_INVALIDARG};
 use windows::Win32::Media::Audio::{
-    IAudioClient, IAudioClient3, IMMDevice, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_DEVICE_IN_USE,
-    AUDCLNT_E_ENGINE_PERIODICITY_LOCKED, AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
-    WAVEFORMATEXTENSIBLE,
+    EDataFlow, IAudioClient, IAudioClient3, IMMDevice, IMMEndpoint, AUDCLNT_E_DEVICE_INVALIDATED,
+    AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_ENGINE_PERIODICITY_LOCKED, AUDCLNT_E_SERVICE_NOT_RUNNING,
+    AUDCLNT_E_WRONG_ENDPOINT_TYPE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::System::Com::{CoTaskMemFree, CLSCTX_ALL};
 
@@ -107,13 +107,16 @@ enum Speed {
 
 /// Opens a device event-driven, as fast as it allows.
 ///
-/// `wanted_rate` asks Windows to convert when the device runs at another rate.
-/// Only the default period supports that, so it costs delay.
+/// A device of the other direction than `flow` is refused. `wanted_rate` asks
+/// Windows to convert when the device runs at another rate. Only the default
+/// period supports that, so it costs delay.
 pub(crate) fn open_client(
     id: &DeviceId,
+    flow: EDataFlow,
     wanted_rate: Option<u32>,
 ) -> Result<OpenClient, PlatformError> {
     let device = find_device(id)?;
+    check_direction(&device, flow).map_err(|e| device_error(id, &e))?;
     let mut speed = Speed::Smallest;
     loop {
         // A client that failed to initialise may not be reused, so each try
@@ -266,6 +269,18 @@ fn find_device(id: &DeviceId) -> Result<IMMDevice, PlatformError> {
             Ok(_) => Err(PlatformError::DeviceNotFound(id.clone())),
             Err(e) => Err(device_error(id, &e)),
         }
+    }
+}
+
+/// Fails early, while the caller still waits for the outcome. Without this the
+/// audio thread would only find out later.
+fn check_direction(device: &IMMDevice, flow: EDataFlow) -> Result<(), Error> {
+    let endpoint: IMMEndpoint = device.cast()?;
+    // SAFETY: COM runs on this thread, or no IMMDevice could exist here.
+    if unsafe { endpoint.GetDataFlow()? } == flow {
+        Ok(())
+    } else {
+        Err(Error::from_hresult(AUDCLNT_E_WRONG_ENDPOINT_TYPE))
     }
 }
 
