@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use quietbus_eval::{
-    peak_db, read_mono, room_echo, voice, write_mono, NoiseKind, Scene, SceneOptions,
+    peak_db, read_mono, room_echo, voice, white, write_mono, NoiseKind, Scene, SceneOptions,
 };
 
 const RATE: u32 = 48_000;
@@ -60,12 +60,35 @@ fn scenes_open_without_voice_and_repeat_exactly() {
 #[test]
 fn pops_are_loud_and_where_the_scene_says() {
     let scene = Scene::generate(NoiseKind::Pops, SceneOptions::default(), None).unwrap();
-    assert_eq!(scene.pops.len(), 5);
+    let pops = scene.pops.as_ref().unwrap();
+    assert_eq!(pops.len(), 5);
     let stems = scene.stems.as_ref().unwrap();
-    for place in &scene.pops {
+    for place in pops {
         assert!(peak_db(&stems.noise[place.clone()]) > -3.0);
         assert!(stems.voice[place.clone()].iter().all(|s| *s == 0.0));
     }
+}
+
+#[test]
+fn pops_avoid_a_recorded_voice() {
+    // One second of speech, half a second of near silence, and so on, opening
+    // with speech where the generated voice would pause.
+    let hiss = white(6 * RATE as usize, 7);
+    let speech: Vec<f32> = hiss
+        .iter()
+        .enumerate()
+        .map(|(n, s)| s * if n % 72_000 < 48_000 { 0.4 } else { 0.0004 })
+        .collect();
+    let options = SceneOptions::default();
+    let scene = Scene::generate(NoiseKind::Pops, options, Some(&speech)).unwrap();
+    let pops = scene.pops.as_ref().unwrap();
+    assert_eq!(pops.len(), 4);
+    let voice = &scene.stems.as_ref().unwrap().voice;
+    assert!(pops.iter().all(|p| peak_db(&voice[p.clone()]) < -60.0));
+
+    let endless = Scene::generate(NoiseKind::Pops, options, Some(&hiss)).unwrap();
+    assert_eq!(endless.pops, Some(Vec::new()));
+    assert!(peak_db(&endless.stems.unwrap().noise) < -70.0);
 }
 
 #[test]
@@ -81,6 +104,8 @@ fn refuses_impossible_scenes() {
     };
     assert!(Scene::generate(NoiseKind::Echo, endless, None).is_err());
     assert!(Scene::with_noise(&[], SceneOptions::default(), None).is_err());
+    let error = Scene::from_recording(vec![0.1; 7 * RATE as usize], RATE).unwrap_err();
+    assert!(error.to_string().contains("at least 8 seconds"), "{error}");
 }
 
 #[test]

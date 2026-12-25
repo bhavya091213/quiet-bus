@@ -9,6 +9,22 @@ pub struct Cost {
     pub instructions: Option<u64>,
 }
 
+impl Cost {
+    /// What is left without `times` times `other`, but never below zero.
+    pub(crate) fn without(self, other: Self, times: f64) -> Self {
+        Self {
+            cpu_seconds: self
+                .cpu_seconds
+                .zip(other.cpu_seconds)
+                .map(|(all, part)| (all - part * times).max(0.0)),
+            instructions: self
+                .instructions
+                .zip(other.instructions)
+                .map(|(all, part)| all.saturating_sub((part as f64 * times) as u64)),
+        }
+    }
+}
+
 /// Reads the counters when created.
 #[derive(Clone, Copy, Debug)]
 pub struct Meter(Cost);

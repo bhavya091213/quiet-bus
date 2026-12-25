@@ -119,7 +119,7 @@ fn write_before(args: &Args, scenes: &[Scene]) -> Result<(), EvalError> {
 fn scenes(args: &Args) -> Result<Vec<Scene>, EvalError> {
     let read = |path: &Option<PathBuf>| path.as_deref().map(read_mono).transpose();
     if let Some((audio, rate)) = read(&args.noisy)? {
-        return Ok(vec![Scene::from_recording(audio, rate)]);
+        return Ok(vec![Scene::from_recording(audio, rate)?]);
     }
     let (voice, noise) = (read(&args.voice)?, read(&args.noise)?);
     let rate = match (&voice, &noise) {

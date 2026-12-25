@@ -13,6 +13,12 @@ const SYLLABLE: f32 = 0.4;
 const HISS: f32 = 0.07;
 /// Sound needs this long to reach a wall and return.
 const FIRST_REFLECTION: f32 = 0.005;
+/// Length of a pop in seconds.
+const POP: f32 = 0.05;
+/// A pause for a pop, in seconds. Leaves room for the voice to fade out.
+pub(crate) const SHORTEST_PAUSE: f32 = 0.25;
+/// Sound this far below the loudest speech (40 dB) is a pause.
+const PAUSE_POWER: f32 = 1.0e-4;
 
 /// Random numbers from -1.0 to 1.0, the same for the same seed.
 pub(crate) struct Random(u32);
@@ -148,16 +154,15 @@ pub(crate) fn keyboard(len: usize, rate: u32) -> Vec<f32> {
     }
 }
 
-/// Loud mic bumps, one in the middle of every pause of [`voice`], and where
-/// they are.
-pub(crate) fn pops(len: usize, rate: u32) -> (Vec<f32>, Vec<Range<usize>>) {
-    let frames = |seconds: f32| (seconds * rate as f32) as usize;
+/// Loud mic bumps, one in the middle of every pause of `speech`, and where they
+/// are. On top of speech, their level would say more about the voice.
+pub(crate) fn pops(speech: &[f32], rate: u32) -> (Vec<f32>, Vec<Range<usize>>) {
     let mut random = Random::new(0x0909_0909);
-    let mut audio = vec![0.0; len];
+    let mut audio = vec![0.0; speech.len()];
     let mut places = Vec::new();
-    let first = (SPEAKING + CYCLE) / 2.0;
-    for start in (frames(first)..len).step_by(frames(CYCLE)) {
-        let end = (start + frames(0.05)).min(len);
+    for pause in pauses(speech, rate) {
+        let start = (pause.start + pause.end) / 2;
+        let end = (start + (POP * rate as f32) as usize).min(pause.end);
         for (n, slot) in audio[start..end].iter_mut().enumerate() {
             let t = n as f32 / rate as f32;
             let thump = (TAU * 110.0 * t).cos() * (-t / 0.012).exp();
@@ -167,6 +172,31 @@ pub(crate) fn pops(len: usize, rate: u32) -> (Vec<f32>, Vec<Range<usize>>) {
         places.push(start..end);
     }
     (audio, places)
+}
+
+/// Stretches of at least [`SHORTEST_PAUSE`] in which nobody speaks.
+fn pauses(speech: &[f32], rate: u32) -> Vec<Range<usize>> {
+    let size = ((0.02 * rate as f32) as usize).max(1);
+    let shortest = (SHORTEST_PAUSE * rate as f32) as usize;
+    let power: Vec<f32> = speech
+        .chunks(size)
+        .map(|part| part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32)
+        .collect();
+    let limit = power.iter().copied().fold(0.0, f32::max) * PAUSE_POWER;
+    let mut found = Vec::new();
+    let mut start = 0;
+    // The end of the audio ends a pause, as speech does.
+    let speaking = power.iter().map(|p| *p > limit).chain([true]);
+    for (n, speaks) in speaking.enumerate() {
+        let end = (n * size).min(speech.len());
+        if speaks {
+            if end.saturating_sub(start) >= shortest {
+                found.push(start..end);
+            }
+            start = end + size;
+        }
+    }
+    found
 }
 
 /// Only the echo of `dry` in a room where sound takes `decay` seconds to fall

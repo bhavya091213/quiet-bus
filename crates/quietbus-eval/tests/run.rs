@@ -8,7 +8,7 @@ use quietbus_core::denoise::{DenoiseFailed, Denoiser};
 use quietbus_dsp::StripSettings;
 use quietbus_eval::{
     choices, compare_table, evaluate, find_choice, scene_report, Choice, NoiseKind, Pace, Scene,
-    SceneOptions, Setup, Subject, LISTEN,
+    SceneOptions, Setup, Started, Subject, LISTEN,
 };
 
 const SETUP: Setup = Setup {
@@ -25,8 +25,8 @@ struct Known {
     rate: f32,
 }
 
-fn known(promised: usize, fails: bool, rate: f32) -> Box<dyn Denoiser> {
-    Box::new(Known {
+fn known(promised: usize, fails: bool, rate: f32) -> Started {
+    Started::new(Known {
         line: vec![0.0; DELAY].into(),
         promised,
         fails,
@@ -65,6 +65,10 @@ fn scene(kind: NoiseKind) -> Scene {
     Scene::generate(kind, SceneOptions::default(), None).unwrap()
 }
 
+fn half_a_second() -> Scene {
+    Scene::from_stems("short", vec![0.1; 24_000], vec![0.0; 24_000], 48_000)
+}
+
 #[test]
 fn measures_a_known_denoiser() {
     let scene = scene(NoiseKind::Pops);
@@ -72,7 +76,8 @@ fn measures_a_known_denoiser() {
     assert_eq!(result.measured_delay, Some(480));
     assert_eq!(result.reported_delay, 480);
     assert_eq!(result.failures, 0);
-    assert!((result.peak_db.0 - result.peak_db.1 - 6.02).abs() < 0.01);
+    let (before, after) = result.peak_db.unwrap();
+    assert!((before - after - 6.02).abs() < 0.01);
     assert!((result.scores.voice_change_db.unwrap() + 6.02).abs() < 0.01);
     assert!(!scene_report(&result).contains('!'));
 }
@@ -110,7 +115,8 @@ fn the_strip_adds_its_delay_and_holds_the_ceiling() {
     assert_eq!(result.reported_delay, alone.reported_delay + 480);
     let found = result.measured_delay.unwrap();
     assert!(found.abs_diff(result.reported_delay) <= 2, "{found}");
-    assert!(alone.peak_db.1 <= -11.9, "{}", alone.peak_db.1);
+    let (_, highest) = alone.peak_db.unwrap();
+    assert!(highest <= -11.9, "{highest}");
 }
 
 #[test]
@@ -119,7 +125,7 @@ fn real_time_pace_takes_real_time() {
         pace: Pace::RealTime,
         ..HONEST
     };
-    let scene = Scene::from_recording(vec![0.1; 24_000], 48_000);
+    let scene = half_a_second();
     let started = Instant::now();
     let _ = evaluate(&scene, Subject::denoiser(choice, SETUP).unwrap());
     assert!(started.elapsed().as_secs_f32() > 0.49);
@@ -192,12 +198,12 @@ impl Denoiser for Hurried {
 #[test]
 fn a_stall_is_not_followed_by_a_burst() {
     let choice = Choice::new("hurried", Pace::RealTime, |_| {
-        Ok(Box::new(Hurried {
+        Ok(Started::new(Hurried {
             last: None,
             calls: 0,
         }))
     });
-    let scene = Scene::from_recording(vec![0.1; 24_000], 48_000);
+    let scene = half_a_second();
     let result = evaluate(&scene, Subject::denoiser(choice, SETUP).unwrap());
     assert_eq!(result.failures, 0);
 }

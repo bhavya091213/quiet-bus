@@ -19,10 +19,11 @@ Options
   --decay SECONDS  how long the room echo takes to fall by 60 dB (default: 0.6)
   --seconds N      length of the speech (default: 12)
   --block FRAMES   block size (default: 128)
-  --voice FILE     use this clean recording as the voice
+  --voice FILE     use this clean recording as the voice; pops go in its pauses
   --noise FILE     use this recording as the only noise
-  --noisy FILE     use a finished noisy recording; the voice's distortion cannot
-                   be measured, and the room profile learns from its first seconds
+  --noisy FILE     use a finished noisy recording of 8 seconds or more; the room
+                   profile learns from the first 5, which are not scored, and the
+                   voice's distortion cannot be measured
   --out DIR        where WAV files go (default: eval-audio)
 
 Neural models run at the speed of a sound card or slower, so a table with all of

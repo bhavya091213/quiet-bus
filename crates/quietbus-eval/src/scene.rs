@@ -6,7 +6,7 @@ use crate::sounds::{ac_hum, fan, keyboard, pops, room_echo, voice, white};
 use crate::EvalError;
 
 /// Noise plays alone for this long first, as it does before someone speaks.
-/// The room profile learns from it, and neural models settle.
+/// The room profile learns from it, and neural models settle. Never scored.
 const LEAD_IN_SECONDS: f32 = 5.0;
 /// Every real mic hisses. About -80 dBFS.
 const MIC_HISS: f32 = 1.7e-4;
@@ -94,8 +94,9 @@ pub struct Scene {
     pub stems: Option<Stems>,
     /// First frame that counts. Everything before it is lead-in.
     pub scored_from: usize,
-    /// Where the sudden pops are.
-    pub pops: Vec<Range<usize>>,
+    /// Where the sudden pops are, if the scene is about them. Empty when the
+    /// voice never pauses long enough for one.
+    pub pops: Option<Vec<Range<usize>>>,
 }
 
 impl Scene {
@@ -115,7 +116,7 @@ impl Scene {
         let lead_in = lead_in(options.rate);
         let len = lead_in + speech.len();
         let voice = after_silence(lead_in, &speech);
-        let mut places = Vec::new();
+        let mut places = None;
         let noise = match kind {
             NoiseKind::Fan => fan(len, options.rate),
             NoiseKind::AcHum => ac_hum(len, options.rate),
@@ -128,11 +129,9 @@ impl Scene {
                 return Err(EvalError::Input(reason.into()));
             }
             NoiseKind::Pops => {
-                let (audio, found) = pops(speech.len(), options.rate);
-                places = found
-                    .iter()
-                    .map(|p| p.start + lead_in..p.end + lead_in)
-                    .collect();
+                let (audio, found) = pops(&speech, options.rate);
+                let shifted = found.iter().map(|p| p.start + lead_in..p.end + lead_in);
+                places = Some(shifted.collect());
                 after_silence(lead_in, &audio)
             }
         };
@@ -177,21 +176,32 @@ impl Scene {
             noisy: voice.iter().zip(&noise).map(|(v, n)| v + n).collect(),
             stems: Some(Stems { voice, noise }),
             scored_from: 0,
-            pops: Vec::new(),
+            pops: None,
         }
     }
 
-    /// A noisy recording as it is.
-    #[must_use]
-    pub fn from_recording(noisy: Vec<f32>, rate: u32) -> Self {
-        Self {
+    /// A noisy recording as it is. Its opening seconds are the lead-in: the
+    /// room profile is still learning then, so they do not count.
+    ///
+    /// # Errors
+    /// Returns an error when too little is left after the lead-in.
+    pub fn from_recording(noisy: Vec<f32>, rate: u32) -> Result<Self, EvalError> {
+        let shortest = LEAD_IN_SECONDS + SHORTEST_SECONDS;
+        if (noisy.len() as f32) < shortest * rate as f32 {
+            let reason = format!(
+                "the recording must last at least {shortest} seconds; the first \
+                 {LEAD_IN_SECONDS} are for learning the room and are not scored"
+            );
+            return Err(EvalError::Input(reason));
+        }
+        Ok(Self {
             name: "recording".into(),
             rate,
             noisy,
             stems: None,
-            scored_from: 0,
-            pops: Vec::new(),
-        }
+            scored_from: lead_in(rate),
+            pops: None,
+        })
     }
 }
 

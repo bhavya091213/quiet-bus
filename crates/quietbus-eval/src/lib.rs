@@ -19,7 +19,7 @@ mod wav;
 pub use cost::{Cost, Meter};
 pub use delay::measure_delay;
 pub use error::EvalError;
-pub use registry::{choices, find_choice, Choice, Pace, Setup};
+pub use registry::{choices, find_choice, Choice, Pace, Setup, Started, Status};
 pub use report::{compare_table, scene_report, Row, LISTEN};
 pub use run::{evaluate, Evaluation, Subject};
 pub use scene::{NoiseKind, Scene, SceneOptions, Stems};

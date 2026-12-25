@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use crate::sounds::SHORTEST_PAUSE;
 use crate::Evaluation;
 
 /// Printed with every result.
@@ -13,18 +14,29 @@ it were noise. Judge them with a recording of a person: --voice FILE.";
 
 const HELP: &str = "\
 Cut: noise removed while nobody speaks, in dB relative to the voice. Higher is better.
-Pops: highest level left of the loud pops, in dBFS. Lower is better.
+Pops: highest level left of the loud pops, in dBFS. Lower is better. They sit in
+  the pauses of the voice.
 Voice: change of the voice's level, where it changed most. Distort: how unevenly
   the voice changed (RMS dB, worst scene). 0 is untouched.
-Delay: found in the audio / promised by the code. '!' marks a gap over 1 ms.
+Delay: found in the audio / promised by the code, from the worst scene. '!' marks
+  a gap over 1 ms, '?' a delay that could not be found. It may be over 0.3 s, or
+  the output has too little to do with the input. Scores marked '?' assume the
+  promised delay and may be wrong.
+*: the denoiser did not do its job. The reason is below the table.
 CPU: share of one core for the whole process, including any model thread. It
   shifts with clock speed and load; compare M instr/s (million instructions
-  retired per second of audio) instead.
+  retired per second of audio) instead. Both include copying and checking the
+  audio, as the 'none' row shows, but not the tool's waiting between blocks,
+  which is measured on its own and taken off.
 Failed: blocks where the raw mic was used. They pull the scores towards 0, so run
   again if there are many. This is not a stress test: blocks never arrive early.";
 
 /// A gap between measured and promised delay that someone should look at.
 const DELAY_GAP_MS: f64 = 1.0;
+
+const NO_DELAY: &str = "  \
+  ! No delay was found, so the scores assume the promised one and may be wrong.
+";
 
 /// One choice in the table: its name and its result on each scene, or why it
 /// could not run.
@@ -56,17 +68,26 @@ pub fn compare_table(rows: &[Row]) -> String {
     );
     let mut lines = vec![header];
     let mut problems = String::new();
+    if scenes.iter().any(|e| e.peak_db.is_none()) {
+        let _ = writeln!(problems, "{}", no_pops());
+    }
     for (name, result) in rows {
         match result {
-            Ok(found) => lines.push(cells(name, found)),
+            Ok(found) => {
+                lines.push(cells(name, found));
+                for (e, note) in found.iter().filter_map(|e| Some((e, e.note.as_ref()?))) {
+                    let _ = writeln!(problems, "* {name} on {}: {note}", e.scene);
+                }
+            }
             Err(reason) => {
                 let _ = writeln!(problems, "{name}: not measured, {reason}");
             }
         }
     }
     let mut text = align(&lines);
-    if let Some(pops) = scenes.iter().find(|e| e.scene == "pops") {
-        let _ = writeln!(text, "Pops went in at {:.1} dBFS.", pops.peak_db.0);
+    let pops = scenes.iter().find(|e| e.scene == "pops");
+    if let Some((before, _)) = pops.and_then(|e| e.peak_db) {
+        let _ = writeln!(text, "Pops went in at {before:.1} dBFS.");
     }
     format!("{text}{problems}\n{HELP}\n\n{LISTEN}\n")
 }
@@ -74,17 +95,18 @@ pub fn compare_table(rows: &[Row]) -> String {
 fn cells(name: &str, found: &[Evaluation]) -> Vec<String> {
     let mut row = vec![name.to_string()];
     row.extend(found.iter().map(|e| match e.scene.as_str() {
-        "pops" => format!("{:.1}", e.peak_db.1),
-        _ => number(e.scores.cut_in_pauses_db),
+        "pops" => marked(e.peak_db.map(|(_, after)| after), e),
+        _ => marked(e.scores.cut_in_pauses_db, e),
     }));
-    let largest =
-        |values: &mut dyn Iterator<Item = f64>| values.max_by(|a, b| a.abs().total_cmp(&b.abs()));
-    row.push(number(largest(
-        &mut found.iter().filter_map(|e| e.scores.voice_change_db),
-    )));
-    row.push(number(largest(
-        &mut found.iter().filter_map(|e| e.scores.distortion_db),
-    )));
+    let largest = |value: fn(&Evaluation) -> Option<f64>| {
+        found
+            .iter()
+            .filter_map(|e| Some((value(e)?, e)))
+            .max_by(|(a, _), (b, _)| a.abs().total_cmp(&b.abs()))
+            .map_or("n/a".into(), |(v, e)| marked(Some(v), e))
+    };
+    row.push(largest(|e| e.scores.voice_change_db));
+    row.push(largest(|e| e.scores.distortion_db));
     let furthest = found.iter().max_by(|a, b| gap(a).total_cmp(&gap(b)));
     row.push(furthest.map_or_else(String::new, delay));
     let mean = |value: fn(&Evaluation) -> Option<f64>| {
@@ -125,7 +147,9 @@ pub fn scene_report(e: &Evaluation) -> String {
             } else {
                 "highest peak"
             },
-            format!("{:.1} -> {:.1} dBFS", e.peak_db.0, e.peak_db.1),
+            e.peak_db.map_or("n/a".into(), |(before, after)| {
+                format!("{before:.1} -> {after:.1} dBFS")
+            }),
         ),
     ];
     let share = cpu_share(e).map_or("n/a".into(), |v| format!("{v:.2}%"));
@@ -139,6 +163,15 @@ pub fn scene_report(e: &Evaluation) -> String {
     for (label, value) in lines {
         let _ = writeln!(text, "  {label:<30}{value}");
     }
+    if e.measured_delay.is_none() {
+        text.push_str(NO_DELAY);
+    }
+    if e.peak_db.is_none() {
+        let _ = writeln!(text, "  ! {}", no_pops());
+    }
+    if let Some(note) = &e.note {
+        let _ = writeln!(text, "  ! These scores show no real noise removal: {note}");
+    }
     text
 }
 
@@ -149,13 +182,29 @@ fn number(value: Option<f64>) -> String {
     })
 }
 
+/// A score with a mark for every reason to doubt it.
+fn marked(value: Option<f64>, e: &Evaluation) -> String {
+    let doubt = if e.measured_delay.is_none() { "?" } else { "" };
+    let note = if e.note.is_some() { "*" } else { "" };
+    match value {
+        Some(_) => format!("{}{doubt}{note}", number(value)),
+        None => number(value),
+    }
+}
+
+fn no_pops() -> String {
+    format!("The voice never pauses for {SHORTEST_PAUSE} s, so there was no room for pops.")
+}
+
 fn milliseconds(frames: usize, rate: u32) -> f64 {
     frames as f64 * 1_000.0 / f64::from(rate)
 }
 
+/// Between the promised and the real delay. Not knowing is the worst case.
 fn gap(e: &Evaluation) -> f64 {
-    e.measured_delay
-        .map_or(0.0, |d| milliseconds(d.abs_diff(e.reported_delay), e.rate))
+    e.measured_delay.map_or(f64::INFINITY, |d| {
+        milliseconds(d.abs_diff(e.reported_delay), e.rate)
+    })
 }
 
 fn delay(e: &Evaluation) -> String {

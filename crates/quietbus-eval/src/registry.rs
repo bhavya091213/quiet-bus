@@ -23,7 +23,38 @@ pub enum Pace {
     RealTime,
 }
 
-type Built = Result<Box<dyn Denoiser>, Box<dyn Error>>;
+/// Asked once after a run: what kept the denoiser from doing its job, if anything.
+pub type Status = Box<dyn FnMut() -> Option<String>>;
+
+/// A denoiser that is ready to run.
+pub struct Started {
+    /// The denoiser.
+    pub denoiser: Box<dyn Denoiser>,
+    /// For denoisers that can give up without failing a block.
+    pub status: Option<Status>,
+}
+
+impl Started {
+    /// A denoiser whose failed blocks tell everything.
+    #[must_use]
+    pub fn new(denoiser: impl Denoiser + 'static) -> Self {
+        Self {
+            denoiser: Box::new(denoiser),
+            status: None,
+        }
+    }
+
+    /// Adds a question to ask after the run.
+    #[must_use]
+    pub fn with_status(self, status: impl FnMut() -> Option<String> + 'static) -> Self {
+        Self {
+            status: Some(Box::new(status)),
+            ..self
+        }
+    }
+}
+
+type Built = Result<Started, Box<dyn Error>>;
 
 /// One line of the registry.
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +89,12 @@ impl Choice {
 ///     let (mut control, denoiser) = RoomDenoiser::new(s.sample_rate as f32)?;
 ///     // Shorter than the noise that opens a scene.
 ///     control.start_learning(Duration::from_secs(4))?;
-///     Ok(Box::new(denoiser))
+///     // A refused room passes audio through, which must not look like a score.
+///     Ok(Started::new(denoiser).with_status(move || match control.take_learned() {
+///         Some(Ok(_)) => None,
+///         Some(Err(reason)) => Some(format!("room not learned: {reason}")),
+///         None => Some("room not learned: the audio ended first".into()),
+///     }))
 /// }
 ///
 /// fn neural(model: NeuralModel, s: Setup) -> Built {
@@ -67,13 +103,13 @@ impl Choice {
 ///         max_block: s.max_block,
 ///         ..NeuralOptions::default()
 ///     };
-///     Ok(Box::new(quietbus_neural::build(model, options)?))
+///     Ok(Started::new(quietbus_neural::build(model, options)?))
 /// }
 /// ```
 #[must_use]
 pub fn choices() -> Vec<Choice> {
     vec![Choice::new("none", Pace::Fast, |s| {
-        Ok(Box::new(Untouched(s)))
+        Ok(Started::new(Untouched(s)))
     })]
 }
 

@@ -107,7 +107,7 @@ fn a_silent_output_looks_bad_not_clean() {
 #[test]
 fn a_recording_without_parts_is_scored_by_its_quiet_moments() {
     let known = scene(NoiseKind::Fan);
-    let recording = Scene::from_recording(known.noisy.clone(), RATE);
+    let recording = Scene::from_recording(known.noisy.clone(), RATE).unwrap();
     let scores = score(&recording, &remix(&known, |_| 1.0, 0.316_23), 0);
     near(scores.cut_in_pauses_db, 10.0, 0.5);
     assert_eq!(scores.distortion_db, None);
