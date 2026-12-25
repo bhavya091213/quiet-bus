@@ -23,9 +23,9 @@ section replaces any earlier Off/Instant/Light/Strong wording in a task.
 
 | Choice | Licence | Added delay | Cost per second of audio |
 |---|---|---|---|
-| Room profile (own code, called "Instant") | MIT | no look-ahead | **measure** |
-| [RNNoise](https://github.com/xiph/rnnoise) | BSD-3 | about 20 ms | lowest neural cost |
-| [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) | MIT or Apache-2.0 | about 40 ms | medium |
+| Room profile (own code, called "Instant") | MIT | no look-ahead | 26 M instructions |
+| [RNNoise](https://github.com/xiph/rnnoise) | BSD-3 | 28 ms | 68 M instructions |
+| [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) | MIT or Apache-2.0 | 48 ms | 212 to 291 M instructions |
 | [DPDFNet-2 48 kHz HR](https://github.com/ceva-ip/DPDFNet) | Apache-2.0 | about 40 ms | 2.42 GMAC |
 | DPDFNet-8 48 kHz HR | Apache-2.0 | **measure** | 7.17 GMAC |
 
@@ -49,7 +49,8 @@ Later candidates: Apple's built-in voice isolation on macOS, and NVIDIA's AFX
 SDK for RTX cards once its redistribution terms are checked.
 
 Neural delay comes from the model's window and look-ahead, so a GPU cannot
-shorten it. Room echo needs its own evaluation: **measure** every choice on it.
+shorten it. The first three rows were measured on an Apple M5 Max with 128-frame
+blocks. [NOISE.md](NOISE.md) has the commands, the room echo results and limits.
 
 ## CPU or GPU
 
