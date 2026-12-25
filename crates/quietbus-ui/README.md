@@ -19,12 +19,13 @@ cargo run -p quietbus-ui --example screenshot -- target/mixer.png
 | `strip.rs`, `noise.rs` | What the user can change |
 | `meter.rs` | The level tap on the audio thread, and the ruler |
 | `view.rs`, `window.rs` | Mixer state to window, and window to mixer |
+| `plugins.rs`, `editor.rs` | Plugin rows, the scan, and the windows plugins draw in (macOS only so far) |
 | `app.rs` | Start-up and the tray icon |
 | `macos.rs`, `windows.rs` | Whether the window can be seen, and other system calls |
 | `fake.rs`, `fake/` | A pretend platform and pretend noise removal |
 
-A program supplies a `Platform` and a `NoiseLibrary`, then calls
-`quietbus_ui::run`.
+A program supplies a `Platform`, a `NoiseLibrary` and a `PluginLibrary`, then
+calls `quietbus_ui::run`. The mixer must use the board that `run` hands over.
 
 ## Good to know
 

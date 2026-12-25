@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use quietbus_mixer::Mixer;
-use quietbus_ui::fake::{FakeNoise, FakePlatform};
-use quietbus_ui::StartOptions;
+use quietbus_ui::fake::{FakeNoise, FakePlatform, FakePlugins};
+use quietbus_ui::{Plugins, StartOptions};
 
 fn main() -> Result<(), slint::PlatformError> {
     let words: Vec<String> = std::env::args().skip(1).collect();
@@ -22,6 +22,10 @@ fn main() -> Result<(), slint::PlatformError> {
         mixing: true,
         hidden: has("hidden"),
     };
-    let make = || Mixer::new(Box::new(platform), Arc::new(FakeNoise::default()), None);
-    quietbus_ui::run(make, options)
+    let make = |board| {
+        let noise = Arc::new(FakeNoise::default());
+        Mixer::with_plugins(Box::new(platform), noise, None, board)
+    };
+    let plugins = Plugins::new(Arc::new(FakePlugins), None);
+    quietbus_ui::run(make, plugins, options)
 }

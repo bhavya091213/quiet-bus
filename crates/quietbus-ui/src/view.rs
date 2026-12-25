@@ -59,6 +59,8 @@ fn strip_view(key: i32, name: &str, note: &str, strip: &StripSnapshot) -> StripV
         deesser: config.is_on(Effect::DeEsser),
         compressor: config.is_on(Effect::Compressor),
         limiter: config.is_on(Effect::PopLimiter),
+        // The window adds the plugins, which the mixer thread cannot see.
+        ..StripView::default()
     }
 }
 

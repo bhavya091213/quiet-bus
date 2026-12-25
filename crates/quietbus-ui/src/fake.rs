@@ -12,7 +12,9 @@ use quietbus_core::platform::{
 use quietbus_core::processor::BlockProcessor;
 
 mod noise;
+mod plugins;
 pub use noise::FakeNoise;
+pub use plugins::FakePlugins;
 
 /// Frames in one pretend audio block: 10 ms.
 pub const BLOCK: usize = 480;

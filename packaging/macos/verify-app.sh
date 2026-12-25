@@ -31,4 +31,7 @@ entitlements="$(codesign --display --entitlements - --xml "$bundle" 2>/dev/null)
 microphone="$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw -o - - <<<"$entitlements")" ||
   fail "the microphone entitlement is missing"
 [[ "$microphone" == true ]] || fail "the microphone entitlement is off"
+plugins="$(plutil -extract 'com\.apple\.security\.cs\.disable-library-validation' raw -o - - <<<"$entitlements")" ||
+  fail "the entitlement to load plugins is missing"
+[[ "$plugins" == true ]] || fail "the entitlement to load plugins is off"
 echo "Verified $bundle"

@@ -69,13 +69,11 @@ the plugins after noise removal and before the strip with its limiter.
 
 ## In the Mac app
 
-Quietbus.app holds the scanner in `Contents/Helpers`, but nothing starts it yet.
-Only the scanner may load libraries from other developers
-(`packaging/macos/PluginScan.entitlements`). The app needs the same entitlement
-once it hosts plugins; the README explains the cost. Add it in that change, not
-before.
+Quietbus.app holds the scanner in `Contents/Helpers` and starts it when the user
+presses "Add a plugin". The app and the scanner may both load libraries from
+other developers; `packaging/macos/README.md` explains the cost.
 
-## Plugins on mixer strips: built, not in the app yet
+## Plugins on mixer strips
 
 | Part | State |
 |---|---|
@@ -86,7 +84,8 @@ before.
 | `PluginDesk` on the main thread, with the crash marker and loop guard | Built |
 | Restarting a strip for a new delay, on the mixer's next tick | Built |
 | `plugin_delay_frames` in `StripSnapshot` | Built |
-| Controls in the window, and `Mixer::with_plugins` in the app | Not built |
+| Controls in the window, and `Mixer::with_plugins` in the app | Built |
+| Plugin windows | Built for macOS (`editor.rs` in `quietbus-ui`), not for Windows |
 
 The limiter sits after the plugins, so a loud plugin is held at its ceiling. If
 the user switches the limiter off, nothing holds a plugin back.
@@ -138,11 +137,12 @@ and those plugins are held at every start until the user retries, adds or
 removes them. Two plugins on trial together are both held. A crash after the
 trial blames nobody. Quitting by force during a trial looks like a crash.
 
-The window must:
+The window does this (`plugins.rs` in `quietbus-ui`):
 
-1. Create the desk on the main thread and call `tick` with every meter refresh.
-2. Give `open_editor` a native view, and act on `DeskEvent`.
-3. Drop the desk before the mixer. That saves the plugins' last settings, which
+1. Creates the desk on the main thread and calls `tick` with every meter refresh,
+   or once a second while the window is closed.
+2. Gives `open_editor` a native view, and acts on `DeskEvent`.
+3. Drops the desk before the mixer. That saves the plugins' last settings, which
    are otherwise saved when an editor closes or `capture` is called.
 
 ## When a plugin misbehaves

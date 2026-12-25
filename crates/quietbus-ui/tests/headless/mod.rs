@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
-use slint::{PhysicalSize, PlatformError};
+use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{LogicalPosition, PhysicalSize, PlatformError};
 
 struct Headless {
     window: Rc<MinimalSoftwareWindow>,
@@ -53,5 +53,20 @@ impl Screen {
     pub fn wait(&self, time: Duration) {
         self.clock.set(self.clock.get() + time);
         slint::platform::update_timers_and_animations();
+    }
+}
+
+/// One click with the left button.
+pub fn press(window: &slint::Window, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        window
+            .dispatch_event_with_result(event)
+            .expect("the window accepts a click");
     }
 }

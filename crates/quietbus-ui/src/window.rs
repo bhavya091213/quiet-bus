@@ -17,9 +17,10 @@ use quietbus_mixer::{Condition, Mixer, Preset, StripConfig};
 
 use crate::cpu::CpuMeter;
 use crate::engine::{Engine, State};
-use crate::generated::{ChoiceView, Desk, KnobView, MixerWindow, Ruler, StripView};
+use crate::generated::{ChoiceView, Desk, FoundView, KnobView, MixerWindow, Ruler, StripView};
 use crate::meter::{ruler_position, Needle};
 use crate::noise::COMPUTE;
+use crate::plugins::{PluginSide, Plugins, ScanView};
 use crate::strip::{Controls, Effect, KNOBS};
 use crate::view;
 
@@ -41,10 +42,14 @@ struct Lists {
     presets: Rc<VecModel<ChoiceView>>,
     models: Rc<VecModel<ChoiceView>>,
     compute: Rc<VecModel<ChoiceView>>,
+    found: Rc<VecModel<FoundView>>,
+    unusable: Rc<VecModel<FoundView>>,
 }
 
 struct Inner {
     window: MixerWindow,
+    /// Before the engine, so the mixer can still save the last plugin settings.
+    plugins: RefCell<PluginSide>,
     engine: RefCell<Engine>,
     /// The mixer as last heard of, with the user's newest edits on top.
     state: RefCell<Option<State>>,
@@ -66,7 +71,7 @@ struct Inner {
 pub struct DeskWindow(Rc<Inner>);
 
 /// Changes only the rows that differ.
-fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+pub(crate) fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() != rows.len() {
         model.set_vec(rows);
         return;
@@ -153,7 +158,7 @@ impl Inner {
         let snapshot = &state.snapshot;
         let mic = &snapshot.mic;
         let desk = self.desk();
-        desk.set_mic(view::mic(mic));
+        desk.set_mic(self.with_plugins(state, view::mic(mic)));
         desk.set_mic_on(mic.is_on);
         desk.set_mic_advice(view::mic_advice(mic).into());
         let input = mic.input.as_ref().map(|i| i.label.as_str());
@@ -176,7 +181,8 @@ impl Inner {
         desk.set_apps_on(snapshot.apps_on && snapshot.apps_problem.is_none());
         desk.set_apps_problem(snapshot.apps_problem.as_deref().unwrap_or_default().into());
         desk.set_output(view::output(snapshot).into());
-        let apps = view::apps(snapshot);
+        let apps = view::apps(snapshot).into_iter();
+        let apps: Vec<_> = apps.map(|a| self.with_plugins(state, a)).collect();
         if self.lists.app_levels.row_count() != apps.len() {
             self.lists.app_levels.set_vec(vec![0.0; apps.len()]);
         }
@@ -191,8 +197,57 @@ impl Inner {
         desk.set_delay(view::delay(mic.strip.stats).into());
         desk.set_app_delay(view::app_delay(snapshot).into());
         let problem = snapshot.settings_problem.as_ref();
-        let notice = state.refusal.as_ref().or(problem);
-        desk.set_notice(notice.map(String::as_str).unwrap_or_default().into());
+        let notice = state.refusal.as_ref().or(problem).cloned();
+        let plugins = self.plugins.try_borrow().ok();
+        let notice = notice.or_else(|| plugins?.notice());
+        desk.set_notice(notice.unwrap_or_default().into());
+    }
+
+    /// Adds a strip's plugins to what the mixer knows about it.
+    fn with_plugins(&self, state: &State, strip: StripView) -> StripView {
+        let id = view::strip_id(&state.snapshot, strip.key);
+        let (Some(id), Ok(mut side)) = (id, self.plugins.try_borrow_mut()) else {
+            return strip;
+        };
+        let (plugins, plugin_problem) = side.strip(strip.key, id);
+        StripView {
+            plugins,
+            plugin_problem,
+            ..strip
+        }
+    }
+
+    /// Does something with the plugins. A plugin may run the event loop while
+    /// it loads or opens its window; a press or timer in there does nothing.
+    fn on_plugins(&self, action: impl FnOnce(&mut PluginSide)) {
+        if let Ok(mut side) = self.plugins.try_borrow_mut() {
+            action(&mut side);
+        }
+        self.refresh();
+    }
+
+    fn tick_plugins(&self) {
+        let Ok(mut side) = self.plugins.try_borrow_mut() else {
+            return;
+        };
+        side.tick();
+        if let Some(news) = side.scan_news() {
+            self.show_scan(news);
+        }
+    }
+
+    fn show_scan(&self, scan: ScanView) {
+        sync(&self.lists.found, scan.found);
+        sync(&self.lists.unusable, scan.unusable);
+        self.desk().set_scanning(scan.is_running);
+        self.desk().set_scan_note(scan.note.into());
+    }
+
+    fn scan(&self, again: bool) {
+        self.on_plugins(|side| {
+            side.scan(again);
+            self.show_scan(side.scan_view());
+        });
     }
 
     /// The lists behind the two pickers. Rebuilt only when a device came or
@@ -244,6 +299,7 @@ impl Inner {
             self.list_devices();
         }
         self.move_meters();
+        self.tick_plugins();
     }
 
     /// Looks after the slow numbers and whether the window can be seen.
@@ -255,6 +311,8 @@ impl Inner {
             .set(crate::windows::is_covered(self.window.window()));
         self.watch_visibility();
         if !self.meters.running() {
+            // Saved plugins also play while the window is closed.
+            self.tick_plugins();
             return;
         }
         let desk = self.desk();
@@ -285,13 +343,15 @@ impl Inner {
 }
 
 impl DeskWindow {
-    /// Builds the window for a running mixer. Shows nothing yet.
+    /// Builds the window for a running mixer, which must use the board of
+    /// `plugins`. Shows nothing yet.
     ///
     /// # Errors
     /// Fails when Slint cannot create a window.
-    pub fn new(engine: Engine) -> Result<Self, PlatformError> {
+    pub fn new(engine: Engine, plugins: Plugins) -> Result<Self, PlatformError> {
         let inner = Rc::new(Inner {
             window: MixerWindow::new()?,
+            plugins: RefCell::new(PluginSide::new(plugins)),
             engine: RefCell::new(engine),
             state: RefCell::default(),
             lists: Lists::default(),
@@ -311,6 +371,8 @@ impl DeskWindow {
         desk.set_presets(ModelRc::from(inner.lists.presets.clone()));
         desk.set_models(ModelRc::from(inner.lists.models.clone()));
         desk.set_compute(ModelRc::from(inner.lists.compute.clone()));
+        desk.set_found(ModelRc::from(inner.lists.found.clone()));
+        desk.set_unusable(ModelRc::from(inner.lists.unusable.clone()));
         let ruler = inner.window.global::<Ruler>();
         ruler.set_zero(ruler_position(0.0));
         let marks: Vec<f32> = RULER_MARKS.map(ruler_position).into();
@@ -318,6 +380,7 @@ impl DeskWindow {
 
         let window = Self(inner);
         window.connect_strips();
+        window.connect_plugins();
         window.connect_mic();
         window.connect_window();
         window.start_timers();
@@ -446,10 +509,55 @@ impl DeskWindow {
                     .ok_or("That output cannot be used for apps.".into())
             });
         });
-        on!(on_dismiss_notice, |inner| inner.change(|m| {
-            m.dismiss_settings_problem();
-            Ok(())
-        }));
+        on!(on_dismiss_notice, |inner| {
+            inner.on_plugins(PluginSide::dismiss);
+            inner.change(|m| {
+                m.dismiss_settings_problem();
+                Ok(())
+            });
+        });
+    }
+
+    fn connect_plugins(&self) {
+        let desk = self.0.desk();
+        let me = Rc::downgrade(&self.0);
+        macro_rules! on {
+            ($connect:ident, $action:expr) => {{
+                let me = me.clone();
+                desk.$connect(move |number| {
+                    if let Some(inner) = me.upgrade() {
+                        inner.on_plugins(|side| $action(side, number));
+                    }
+                });
+            }};
+        }
+        on!(on_bypass_plugin, PluginSide::toggle_bypass);
+        on!(on_raise_plugin, PluginSide::raise);
+        on!(on_remove_plugin, PluginSide::remove);
+        on!(on_retry_plugin, PluginSide::retry);
+        on!(on_open_plugin, PluginSide::open);
+        let inner = me.clone();
+        desk.on_open_adding(move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.scan(false);
+                inner.desk().set_adding(true);
+            }
+        });
+        let inner = me.clone();
+        desk.on_scan_again(move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.scan(true);
+            }
+        });
+        desk.on_add_plugin(move |line| {
+            let Some(inner) = me.upgrade() else { return };
+            let key = inner.selected.get();
+            let strip = inner.read(|state| view::strip_id(&state.snapshot, key));
+            if let Some(strip) = strip {
+                inner.on_plugins(|side| side.add(&strip, line));
+            }
+            inner.desk().set_adding(false);
+        });
     }
 
     fn connect_mic(&self) {

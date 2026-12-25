@@ -1,6 +1,8 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Label, LampButton, Tape, Fader, Knob, Choice, Picker } from "controls.slint";
 import { Desk, StripView } from "desk.slint";
+import { PluginList } from "plugins.slint";
 
 export component EffectButtons inherits HorizontalLayout {
     in property <StripView> strip;
@@ -49,8 +51,18 @@ export component AppRow inherits Rectangle {
     in property <StripView> strip;
     in property <float> level;
     background: Desk.selected == root.strip.key ? Theme.selected : transparent;
-    height: 78px;
+    property <bool> has-plugins: root.strip.plugins.length > 0;
+    height: 78px + (root.has-plugins ? list.preferred-height + 5px : 0px);
+    list := PluginList {
+        x: 14px;
+        y: 73px;
+        width: parent.width - 28px;
+        height: self.preferred-height;
+        strip: root.strip;
+    }
     HorizontalLayout {
+        y: 0;
+        height: 78px;
         padding: 9px;
         padding-left: 14px;
         padding-right: 14px;
@@ -85,114 +97,119 @@ export component AppRow inherits Rectangle {
 
 export component MicColumn inherits Rectangle {
     background: Theme.desk-deep;
-    VerticalLayout {
-        padding: 14px;
-        spacing: 8px;
-        alignment: start;
-        HorizontalLayout {
-            Label { text: "They hear"; font-size: 21px; font-weight: 600; horizontal-stretch: 1; }
-            LampButton { text: "Send my mic"; solid: true; on: Desk.mic-on && Desk.mic.problem == ""; pressed => { Desk.toggle-mic(); } }
-        }
-        Label {
-            text: Desk.mic.problem != "" ? Desk.mic.problem : Desk.mic-advice;
-            color: Desk.mic.problem != "" ? Theme.lamp : Theme.chalk-dim;
-            font-size: Theme.small;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
+    ScrollView {
+        content-width: self.visible-width;
+        content-height: max(column.preferred-height, self.visible-height);
+        column := VerticalLayout {
+            padding: 14px;
             spacing: 8px;
-            Tape {
-                width: 72px;
-                name: Desk.mic.name;
-                selected: Desk.selected == 0;
-                pressed => { Desk.select(0); }
-            }
-            Picker {
-                horizontal-stretch: 1;
-                hint: "Microphone";
-                text: Desk.mic-input;
-                options: Desk.mic-inputs;
-                picked(i) => { Desk.choose-mic(i); }
-            }
-        }
-        Volume { strip: Desk.mic; level: Desk.mic-level; }
-        EffectButtons { strip: Desk.mic; }
-
-        HorizontalLayout {
-            padding-top: 8px;
-            spacing: 5px;
-            Label { text: "Noise removal"; vertical-alignment: center; font-size: 17px; font-weight: 600; horizontal-stretch: 1; }
-            for preset[i] in Desk.presets: LampButton {
-                text: preset.label;
-                on: preset.selected;
-                enabled: preset.enabled;
-                pressed => { Desk.choose-preset(i); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 14px;
-            VerticalLayout {
-                alignment: center;
-                LampButton { text: "Fan and hum"; on: Desk.room-on; pressed => { Desk.toggle-room(); } }
-            }
-            Knob {
-                label: "Remove";
-                value: Desk.room-amount;
-                value-text: round(Desk.room-amount * 100) + "%";
-                enabled: Desk.room-on;
-                moved(to) => { Desk.set-room-amount(to); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            LampButton {
-                text: Desk.room-button;
-                is-switch: false;
-                enabled: Desk.room-button-enabled;
-                pressed => { Desk.sample-room(); }
+            alignment: start;
+            HorizontalLayout {
+                Label { text: "They hear"; font-size: 21px; font-weight: 600; horizontal-stretch: 1; }
+                LampButton { text: "Send my mic"; solid: true; on: Desk.mic-on && Desk.mic.problem == ""; pressed => { Desk.toggle-mic(); } }
             }
             Label {
-                text: Desk.room-note;
+                text: Desk.mic.problem != "" ? Desk.mic.problem : Desk.mic-advice;
+                color: Desk.mic.problem != "" ? Theme.lamp : Theme.chalk-dim;
                 font-size: Theme.small;
-                color: Theme.chalk-dim;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
+                wrap: word-wrap;
             }
-        }
-        VerticalLayout {
-            for model[i] in Desk.models: Choice {
-                label: model.label;
-                note: model.note;
-                detail: model.detail;
-                selected: model.selected;
-                enabled: model.enabled;
-                pressed => { Desk.choose-model(i); }
-            }
-        }
-        if Desk.model-on: HorizontalLayout {
-            spacing: 14px;
-            VerticalLayout {
-                spacing: 3px;
-                Label { text: "Run it on"; font-size: Theme.small; color: Theme.chalk-dim; }
-                HorizontalLayout {
-                    spacing: 5px;
-                    for target[i] in Desk.compute: LampButton {
-                        text: target.label;
-                        hint: "Run the model on " + target.label;
-                        on: target.selected;
-                        enabled: target.enabled;
-                        pressed => { Desk.choose-compute(i); }
-                    }
+            HorizontalLayout {
+                spacing: 8px;
+                Tape {
+                    width: 72px;
+                    name: Desk.mic.name;
+                    selected: Desk.selected == 0;
+                    pressed => { Desk.select(0); }
+                }
+                Picker {
+                    horizontal-stretch: 1;
+                    hint: "Microphone";
+                    text: Desk.mic-input;
+                    options: Desk.mic-inputs;
+                    picked(i) => { Desk.choose-mic(i); }
                 }
             }
-            Knob {
-                label: "Strength";
-                value: Desk.model-amount;
-                value-text: round(Desk.model-amount * 100) + "%";
-                moved(to) => { Desk.set-model-amount(to); }
+            Volume { strip: Desk.mic; level: Desk.mic-level; }
+            EffectButtons { strip: Desk.mic; }
+            if Desk.mic.plugins.length > 0: PluginList { strip: Desk.mic; }
+
+            HorizontalLayout {
+                padding-top: 8px;
+                spacing: 5px;
+                Label { text: "Noise removal"; vertical-alignment: center; font-size: 17px; font-weight: 600; horizontal-stretch: 1; }
+                for preset[i] in Desk.presets: LampButton {
+                    text: preset.label;
+                    on: preset.selected;
+                    enabled: preset.enabled;
+                    pressed => { Desk.choose-preset(i); }
+                }
             }
+            HorizontalLayout {
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    LampButton { text: "Fan and hum"; on: Desk.room-on; pressed => { Desk.toggle-room(); } }
+                }
+                Knob {
+                    label: "Remove";
+                    value: Desk.room-amount;
+                    value-text: round(Desk.room-amount * 100) + "%";
+                    enabled: Desk.room-on;
+                    moved(to) => { Desk.set-room-amount(to); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                LampButton {
+                    text: Desk.room-button;
+                    is-switch: false;
+                    enabled: Desk.room-button-enabled;
+                    pressed => { Desk.sample-room(); }
+                }
+                Label {
+                    text: Desk.room-note;
+                    font-size: Theme.small;
+                    color: Theme.chalk-dim;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                for model[i] in Desk.models: Choice {
+                    label: model.label;
+                    note: model.note;
+                    detail: model.detail;
+                    selected: model.selected;
+                    enabled: model.enabled;
+                    pressed => { Desk.choose-model(i); }
+                }
+            }
+            if Desk.model-on: HorizontalLayout {
+                spacing: 14px;
+                VerticalLayout {
+                    spacing: 3px;
+                    Label { text: "Run it on"; font-size: Theme.small; color: Theme.chalk-dim; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for target[i] in Desk.compute: LampButton {
+                            text: target.label;
+                            hint: "Run the model on " + target.label;
+                            on: target.selected;
+                            enabled: target.enabled;
+                            pressed => { Desk.choose-compute(i); }
+                        }
+                    }
+                }
+                Knob {
+                    label: "Strength";
+                    value: Desk.model-amount;
+                    value-text: round(Desk.model-amount * 100) + "%";
+                    moved(to) => { Desk.set-model-amount(to); }
+                }
+            }
+            Label { text: Desk.noise-delay; font-size: Theme.small; wrap: word-wrap; }
         }
-        Label { text: Desk.noise-delay; font-size: Theme.small; wrap: word-wrap; }
     }
 }

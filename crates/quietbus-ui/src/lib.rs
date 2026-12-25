@@ -5,12 +5,14 @@
 
 mod app;
 pub mod cpu;
+mod editor;
 pub mod engine;
 pub mod fake;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod meter;
 pub mod noise;
+mod plugins;
 pub mod strip;
 mod view;
 mod window;
@@ -18,6 +20,7 @@ mod window;
 mod windows;
 
 pub use app::{run, StartOptions};
+pub use plugins::Plugins;
 pub use window::DeskWindow;
 
 /// Code generated from `ui/app.slint`.
