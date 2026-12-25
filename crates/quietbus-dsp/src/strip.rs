@@ -45,6 +45,8 @@ impl std::error::Error for StripError {}
 pub struct ChannelStrip {
     shared: Arc<SharedSettings>,
     seen_version: u32,
+    /// Nothing has been heard yet, so there is nothing to glide from.
+    is_fresh: bool,
     settings: StripSettings,
     sample_rate: f32,
     channels: usize,
@@ -75,6 +77,7 @@ impl ChannelStrip {
         let (seen_version, settings) = shared.load_versioned();
         let mut strip = Self {
             seen_version,
+            is_fresh: true,
             settings,
             shared,
             sample_rate,
@@ -86,12 +89,17 @@ impl ChannelStrip {
             limiter: Limiter::new(sample_rate),
         };
         strip.apply_settings();
-        strip.gains.snap();
-        strip.filters.iter_mut().for_each(Biquad::reset);
-        strip.deesser.snap();
-        strip.compressor.snap();
-        strip.limiter.snap();
+        strip.snap();
         Ok(strip)
+    }
+
+    /// Takes over the settings without a glide.
+    fn snap(&mut self) {
+        self.gains.snap();
+        self.filters.iter_mut().for_each(Biquad::reset);
+        self.deesser.snap();
+        self.compressor.snap();
+        self.limiter.snap();
     }
 
     /// Delay added by the strip, in frames. It never changes while running.
@@ -109,8 +117,13 @@ impl ChannelStrip {
                 self.seen_version = version;
                 self.settings = settings;
                 self.apply_settings();
+                if self.is_fresh {
+                    // Muted while the device was opening: not a sound gets out.
+                    self.snap();
+                }
             }
         }
+        self.is_fresh = false;
         // A fixed channel count lets the compiler put both in one vector.
         if self.channels == 1 {
             self.process_channels::<1>(interleaved);

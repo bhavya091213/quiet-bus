@@ -350,3 +350,16 @@ fn a_learned_room_is_kept_for_the_next_stream() {
     assert_eq!(mic.room, Room::Ready, "the old sample still works");
     assert_eq!(mic.room_problem.as_deref(), Some("Someone was talking."));
 }
+
+#[test]
+fn a_mute_before_the_first_block_lets_nothing_out() {
+    let computer = Computer::new();
+    let (mut mixer, _) = mixer(&computer);
+    mixer.set_mic_on(true);
+    let mut muted = StripConfig::for_mic();
+    muted.sound.mute = 1.0;
+    assert!(mixer.change_strip(&StripId::Mic, muted));
+    let mut audio = [0.5; 960];
+    computer.process(|kind| matches!(kind, Kind::Mic(_)), &mut audio);
+    assert!(audio.iter().all(|s| *s == 0.0));
+}
