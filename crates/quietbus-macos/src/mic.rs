@@ -314,6 +314,7 @@ mod tests {
             output_rate: 48_000.0,
             channels: 1,
             target_ms: 1.0,
+            input_block: 64,
             max_block: 64,
         })
         .unwrap();

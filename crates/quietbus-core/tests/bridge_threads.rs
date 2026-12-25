@@ -102,6 +102,7 @@ fn audio_crosses_threads_whole_and_in_order() {
         output_rate: RATE as f32,
         channels: 2,
         target_ms: 15.0,
+        input_block: WRITE_BLOCK,
         max_block: 512,
     })
     .unwrap();

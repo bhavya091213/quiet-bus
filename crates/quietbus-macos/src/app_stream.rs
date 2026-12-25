@@ -18,7 +18,7 @@ use crate::app_io::{Seat, Strip, TapHealth, TapInput};
 use crate::io::IoProc;
 use crate::mic::{stopped, Event};
 use crate::recovery::{may_pass, REOPEN_ATTEMPTS, REOPEN_INTERVAL};
-use crate::session::{hardware_delay_ms, shrink_buffer, End, JITTER_MS};
+use crate::session::{bridge_target_ms, hardware_delay_ms, shrink_buffer, End};
 use crate::tap::{Tap, TapDevice};
 use crate::watchdog::{Heard, Verdict, Watchdog};
 use crate::{apps, watch};
@@ -166,7 +166,8 @@ impl Session {
             input_rate: end.rate as f32,
             output_rate: output.rate as f32,
             channels: 2,
-            target_ms: (half_block_ms + JITTER_MS) as f32,
+            target_ms: bridge_target_ms(block, end.rate),
+            input_block: block as usize,
             max_block,
         })
         .map_err(|error| PlatformError::Unsupported(error.to_string()))?;

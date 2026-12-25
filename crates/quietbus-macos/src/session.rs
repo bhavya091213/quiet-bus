@@ -27,8 +27,8 @@ use crate::{devices, hal};
 
 /// Device buffer we ask for, in frames at 48 kHz.
 const BUFFER_FRAMES: f64 = 64.0;
-/// Room for callbacks that run late, on top of half an input block.
-pub const JITTER_MS: f64 = 1.0;
+/// Room for callbacks that run late, on top of a full input block.
+const JITTER_MS: f64 = 1.0;
 /// How long a device may take to change its sample rate.
 const RATE_CHANGE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -121,7 +121,8 @@ impl Session {
             input_rate: ends.input.rate as f32,
             output_rate: ends.output.rate as f32,
             channels: 1,
-            target_ms: (half_input_ms + JITTER_MS) as f32,
+            target_ms: bridge_target_ms(input_block, ends.input.rate),
+            input_block: input_block as usize,
             max_block,
         })
         .map_err(|error| PlatformError::Unsupported(error.to_string()))?;
@@ -209,6 +210,12 @@ pub fn shrink_buffer(end: End) -> Result<u32, PlatformError> {
     Ok(hal::get::<u32>(end.object, size)?.max(1))
 }
 
+/// Audio to keep in a bridge fed with blocks of this size. The clocks drift, so
+/// a read can move from just after a write to just before it, a whole block.
+pub fn bridge_target_ms(input_block: u32, rate: f64) -> f32 {
+    (f64::from(input_block) * 1_000.0 / rate + JITTER_MS) as f32
+}
+
 /// The same time at every rate, within what the device allows.
 fn buffer_frames(rate: f64, range: AudioValueRange) -> u32 {
     let wanted = (BUFFER_FRAMES * rate / f64::from(MIC_SAMPLE_RATE)).ceil();
@@ -281,6 +288,15 @@ mod tests {
                 let missing = PlatformError::DeviceNotFound(device.id.clone());
                 assert_eq!(End::read(&device.id, other), Err(missing));
             }
+        }
+    }
+
+    #[test]
+    fn the_bridge_holds_a_full_input_block_and_the_jitter() {
+        for (block, rate) in [(64, 48_000.0), (512, 48_000.0), (59, 44_100.0)] {
+            let block_ms = f64::from(block) * 1_000.0 / rate;
+            let target = f64::from(bridge_target_ms(block, rate));
+            assert!((target - block_ms - JITTER_MS).abs() < 1.0e-5, "{target}");
         }
     }
 

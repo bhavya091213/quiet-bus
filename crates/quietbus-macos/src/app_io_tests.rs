@@ -20,6 +20,7 @@ fn join(slots: &Arc<Slots>) -> App {
         output_rate: 48_000.0,
         channels: 2,
         target_ms: 5.0,
+        input_block: BLOCK,
         max_block: BLOCK,
     })
     .unwrap();

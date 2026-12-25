@@ -119,6 +119,7 @@ impl Session {
             output_rate: render.sample_rate() as f32,
             channels: 1,
             target_ms: bridge_target_ms(capture.period_ms()),
+            input_block: capture.period_frames() as usize,
             max_block: bridge_block(
                 (capture.period_frames(), capture.sample_rate()),
                 (render.period_frames(), render.sample_rate()),

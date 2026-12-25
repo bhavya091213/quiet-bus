@@ -67,6 +67,7 @@ fn sim(input_rate: f32, channels: usize, ppm: f64, seconds: f64) -> Sim {
             output_rate: 48_000.0,
             channels,
             target_ms: TARGET_MS,
+            input_block: WRITE_BLOCK,
             max_block: 256,
         },
         write_block: WRITE_BLOCK,
@@ -208,6 +209,7 @@ fn assert_smallest_target_is_clean(ppm: f64) {
         sim.write_block = write_block;
         sim.read_block = read_block;
         sim.lateness_ms = LATENESS_MS;
+        sim.config.input_block = write_block;
         sim.config.max_block = write_block.max(read_block);
         sim.config.target_ms = (write_block as f64 / 48.0 + LATENESS_MS) as f32;
         let heard = sim.run();
@@ -223,6 +225,37 @@ fn one_block_plus_lateness_is_enough_with_a_fast_writer() {
 #[test]
 fn one_block_plus_lateness_is_enough_with_a_slow_writer() {
     assert_smallest_target_is_clean(-200.0);
+}
+
+#[test]
+fn a_target_below_one_block_is_raised_to_it() {
+    for (input_rate, ppm) in [(48_000.0, 200.0), (48_000.0, -200.0), (44_100.0, 200.0)] {
+        for block in [64, 128, 480] {
+            let mut sim = sim(input_rate, 1, ppm, 120.0);
+            sim.write_block = block;
+            sim.read_block = block;
+            sim.config.input_block = block;
+            sim.config.max_block = block;
+            let block_ms = block as f32 * 1_000.0 / input_rate;
+            sim.config.target_ms = 0.5 * block_ms;
+            let raised = sim.run();
+            assert_eq!(raised.dropouts, 0, "{block} at {input_rate} Hz, {ppm} ppm");
+
+            sim.config.target_ms = block_ms;
+            let (asked, raised) = (sim.run().delay, raised.delay);
+            // Milliseconds round up to whole frames, so allow two of them.
+            assert!((asked.0 - raised.0).abs() < 0.05, "{asked:?} {raised:?}");
+            assert!((asked.1 - raised.1).abs() < 0.05, "{asked:?} {raised:?}");
+        }
+    }
+}
+
+#[test]
+fn a_target_above_one_block_is_kept() {
+    let mut sim = sim(48_000.0, 1, 100.0, 90.0);
+    sim.config.target_ms = 10.0;
+    let (low, high) = sim.run().delay;
+    assert!(low > 8.5 && high < 12.0, "{low}-{high} ms");
 }
 
 #[test]
@@ -264,6 +297,14 @@ fn refuses_settings_it_cannot_honour() {
         },
         BridgeConfig {
             max_block: 0,
+            ..good
+        },
+        BridgeConfig {
+            input_block: 0,
+            ..good
+        },
+        BridgeConfig {
+            input_block: 16_385,
             ..good
         },
     ] {

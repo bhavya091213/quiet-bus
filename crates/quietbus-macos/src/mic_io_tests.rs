@@ -84,6 +84,7 @@ fn path(
         output_rate: 48_000.0,
         channels: 1,
         target_ms: 5.0,
+        input_block: BLOCK,
         max_block: 4 * BLOCK,
     })
     .unwrap();
