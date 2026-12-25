@@ -3,8 +3,9 @@
 A very light audio mixer for macOS and Windows. It cleans up your mic before
 Discord, Zoom or a game hears it, and tames what those apps play back to you.
 
-> **Early days.** The shared audio engine works and is tested. The macOS and
-> Windows backends are stubs, so there is nothing to use yet.
+> **Early days.** The shared audio engine works and is tested. The macOS
+> backend runs from the command line; app capture has not been tried on real
+> apps yet. The Windows backend is a stub.
 
 ## Goals
 
