@@ -7,12 +7,15 @@
 
 #[path = "stream/args.rs"]
 mod args;
+#[path = "probe/pick.rs"]
+mod pick;
 
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use args::{pick, Command, Options};
+use args::{Command, Options};
+use pick::pick;
 use quietbus_core::platform::{
     ActiveStream, AppBus, AppSource, Device, Direction, MicRoute, OutputTarget, Platform,
     PlatformError, ProcessorFactory, StreamState, StreamStats,

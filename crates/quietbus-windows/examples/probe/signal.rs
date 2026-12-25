@@ -63,7 +63,8 @@ pub struct ClickDelays {
     pub device: Vec<f64>,
 }
 
-/// Matches clicks with what the cable delivered.
+/// Matches clicks with what the cable delivered. Each click must come back before
+/// the next one is played, or nobody could tell which click a sound belongs to.
 pub fn click_delays(clicks: &[Click], cable: &Recording) -> Result<ClickDelays, String> {
     let first = clicks.first().ok_or("no click was played")?.written_ms;
     let quiet = (0..cable.samples.len())
@@ -74,21 +75,30 @@ pub fn click_delays(clicks: &[Click], cable: &Recording) -> Result<ClickDelays, 
         return Err("something else is playing into the cable; stop it and try again".into());
     }
     let threshold = (floor * 4.0).max(CLICK_LEVEL / 20.0);
-    let onsets = onsets(cable, quiet, threshold);
+    let arrivals: Vec<(usize, f64)> = onsets(cable, quiet, threshold)
+        .into_iter()
+        .filter_map(|frame| Some((frame, cable.arrived_at_ms(frame)?)))
+        .collect();
+    let mut matched = 0;
     let mut delays = ClickDelays::default();
     for click in clicks {
         let window = click.written_ms..click.written_ms + CLICK_GAP_MS;
-        let found = onsets.iter().find_map(|&frame| {
-            let arrived = cable.arrived_at_ms(frame)?;
-            window.contains(&arrived).then_some((frame, arrived))
-        });
-        let Some((frame, arrived)) = found else {
+        let found = arrivals.iter().find(|(_, at)| window.contains(at));
+        let Some(&(frame, arrived)) = found else {
             continue;
         };
+        matched += 1;
         delays.write_to_read.push(arrived - click.written_ms);
         if let (Some(played), Some(recorded)) = (click.played_ms, cable.recorded_at_ms(frame)) {
             delays.device.push(recorded - played);
         }
+    }
+    // With a longer delay, at least one click comes back after the last window.
+    if matched != arrivals.len() {
+        return Err(format!(
+            "the sounds do not match the clicks; the cable delays them by {CLICK_GAP_MS} ms \
+             or more, or something else is playing into it"
+        ));
     }
     Ok(delays)
 }
@@ -227,6 +237,36 @@ mod tests {
         };
         let cable = record(&vec![0.0; 48_000], 0.0);
         assert_eq!(click_delays(&[click], &cable), Ok(ClickDelays::default()));
+    }
+
+    /// Five clicks at the usual distance, heard after `delay_ms`.
+    fn five_clicks(delay_ms: f64) -> Result<ClickDelays, String> {
+        let written = |n: usize| 505.0 + n as f64 * CLICK_GAP_MS;
+        let mut samples = vec![0.0; 144_000];
+        for n in 0..5 {
+            // Half a packet of 10 ms passes before the frame arrives.
+            let frame = ((written(n) + delay_ms - 5.0) * RATE / 1_000.0) as usize;
+            samples[frame..frame + 48].fill(CLICK_LEVEL);
+        }
+        let clicks: Vec<Click> = (0..5)
+            .map(|n| Click {
+                written_ms: written(n),
+                played_ms: None,
+            })
+            .collect();
+        click_delays(&clicks, &record(&samples, 0.0))
+    }
+
+    #[test]
+    fn never_credits_a_late_click_to_the_next_one() {
+        for delay in [20.0, 200.0] {
+            let found = five_clicks(delay).unwrap_or_default().write_to_read;
+            assert_eq!(found.len(), 5, "{delay}");
+            assert!(found.iter().all(|ms| (ms - delay).abs() <= 10.0));
+        }
+        for delay in [260.0, 400.0, 750.0, 1_100.0] {
+            assert!(five_clicks(delay).is_err(), "{delay}");
+        }
     }
 
     #[test]

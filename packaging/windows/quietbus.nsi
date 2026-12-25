@@ -4,6 +4,8 @@
 ;   APP_EXE       the finished program
 ;   APP_ICON      the icon
 ;   LICENSE_FILE  the project licence
+;   NOTICES_FILE  the licences of the libraries, from notices.ps1
+;   RUST_NOTICES_FILE  the licences of Rust's standard library
 ;   VERSION       for people, such as 0.1.0-beta.1
 ;   VERSION_QUAD  for Windows, such as 0.1.0.0
 ;   OUT_FILE      the installer to write
@@ -102,6 +104,8 @@ Section "Quietbus" SecApp
   File "/oname=${INSTALLED_EXE}" "${APP_EXE}"
   File "/oname=Quietbus.ico" "${APP_ICON}"
   File "/oname=LICENSE.txt" "${LICENSE_FILE}"
+  File "/oname=THIRD-PARTY-NOTICES.txt" "${NOTICES_FILE}"
+  File "/oname=RUST-NOTICES.html" "${RUST_NOTICES_FILE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Quietbus.lnk" "$INSTDIR\${INSTALLED_EXE}" "" "$INSTDIR\Quietbus.ico"
 
@@ -185,6 +189,8 @@ Section "un.Quietbus"
   Delete "$INSTDIR\${INSTALLED_EXE}"
   Delete "$INSTDIR\Quietbus.ico"
   Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  Delete "$INSTDIR\RUST-NOTICES.html"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Quietbus.lnk"

@@ -1,4 +1,4 @@
-//! Reads the command line and picks devices by name.
+//! Reads the command line.
 
 pub const HELP: &str = "\
 Runs one part of the Windows backend without the app, for docs/WINDOWS.md.
@@ -111,25 +111,6 @@ fn number(flag: &str, text: &str) -> Result<u64, String> {
     }
 }
 
-/// Finds the only entry whose name contains `text`, in any case.
-pub fn pick<T>(
-    what: &str,
-    entries: Vec<T>,
-    text: &str,
-    name: impl Fn(&T) -> &str,
-) -> Result<T, String> {
-    let wanted = text.to_lowercase();
-    let mut found: Vec<T> = entries
-        .into_iter()
-        .filter(|entry| name(entry).to_lowercase().contains(&wanted))
-        .collect();
-    match (found.pop(), found.is_empty()) {
-        (Some(only), true) => Ok(only),
-        (None, _) => Err(format!("no {what} matches {text:?}; try the list command")),
-        (Some(_), false) => Err(format!("more than one {what} matches {text:?}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,14 +163,5 @@ mod tests {
         ] {
             assert!(run(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn a_name_must_match_exactly_one() {
-        let names = || vec!["Discord", "Google Chrome", "Chromium"];
-        let find = |text| pick("app", names(), text, |name| name);
-        assert_eq!(find("DISC"), Ok("Discord"));
-        assert!(find("chrom").is_err());
-        assert!(find("steam").is_err());
     }
 }
