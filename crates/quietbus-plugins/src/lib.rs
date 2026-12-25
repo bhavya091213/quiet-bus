@@ -7,6 +7,7 @@
 #![allow(unsafe_code)] // Plugins are foreign code behind a C interface.
 
 mod chain;
+mod declick;
 mod gate;
 pub mod host;
 mod live;

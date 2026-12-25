@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use quietbus_core::platform::StreamFormat;
 use quietbus_core::processor::BlockProcessor;
-use quietbus_dsp::{sanitise, MAX_CHANNELS};
+use quietbus_dsp::sanitise;
 
+use crate::declick::{Declick, FADE_MS};
 use crate::host::{Activated, PluginProcessor, ProcessError, MAX_BLOCK_FRAMES};
 
-pub(crate) const FADE_MS: f32 = 10.0;
 /// A plugin may fail now and then; this many blocks in a row is a fault.
 const FAILURES_ALLOWED: u8 = 10;
 
@@ -54,8 +54,7 @@ struct Slot {
     step: f32,
     failures: u8,
     /// Hides the edge when the plugin drops out without warning.
-    last: [f32; MAX_CHANNELS],
-    offset: [f32; MAX_CHANNELS],
+    declick: Declick,
     was_usable: bool,
 }
 
@@ -68,6 +67,9 @@ impl Slot {
         let wet = &mut self.wet[..block.len()];
         let fault = match self.processor.process(block, wet) {
             Ok(()) if wet.iter().all(|s| s.is_finite()) => {
+                // A plugin on its way to infinity must not take the next one,
+                // or the strip, with it.
+                wet.iter_mut().for_each(|s| *s = sanitise(*s));
                 self.failures = 0;
                 return true;
             }
@@ -105,16 +107,12 @@ impl Slot {
                 let at = index * channels + channel;
                 let dry = self.dry[at];
                 let wet = if usable { self.wet[at] } else { dry };
-                let clean = dry + (wet - dry) * self.mix;
-                if jumped && index == 0 {
-                    self.offset[channel] = self.last[channel] - clean;
-                }
-                let offset = self.offset[channel];
-                // Straight to zero at the end, so no denormals linger.
-                self.offset[channel] = offset - offset.clamp(-self.step, self.step);
-                *out = clean + self.offset[channel];
-                self.last[channel] = *out;
+                *out = dry + (wet - dry) * self.mix;
             }
+            if jumped && index == 0 {
+                self.declick.start(frame);
+            }
+            self.declick.frame(frame);
         }
     }
 }
@@ -142,8 +140,7 @@ impl PluginChain {
             mix: f32::from(u8::from(!control.bypass.load(Relaxed))),
             step: 1.0 / (FADE_MS * 0.001 * sample_rate),
             failures: 0,
-            last: [0.0; MAX_CHANNELS],
-            offset: [0.0; MAX_CHANNELS],
+            declick: Declick::new(sample_rate),
             was_usable: true,
             control,
         };

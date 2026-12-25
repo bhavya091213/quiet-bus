@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use quietbus_core::platform::StreamFormat;
 use quietbus_core::processor::BlockProcessor;
-use quietbus_dsp::MAX_CHANNELS;
 
-use crate::chain::{PluginChain, FADE_MS};
+use crate::chain::PluginChain;
+use crate::declick::Declick;
 
 /// Each pointer is null or a `Box` that belongs to whoever swaps it out.
 #[derive(Default)]
@@ -47,10 +47,8 @@ pub struct LiveChain {
     handover: Arc<Handover>,
     channels: usize,
     latency: usize,
-    step: f32,
     /// Hides the edge between two chains.
-    last: [f32; MAX_CHANNELS],
-    offset: [f32; MAX_CHANNELS],
+    declick: Declick,
 }
 
 /// The other end of a [`LiveChain`]. Never use it on the audio thread.
@@ -71,9 +69,7 @@ impl LiveChain {
             handover: Arc::clone(&handover),
             channels: usize::from(format.channels),
             latency,
-            step: 1.0 / (FADE_MS * 0.001 * format.sample_rate),
-            last: [0.0; MAX_CHANNELS],
-            offset: [0.0; MAX_CHANNELS],
+            declick: Declick::new(format.sample_rate),
         };
         let feed = ChainFeed {
             handover,
@@ -109,24 +105,11 @@ impl BlockProcessor for LiveChain {
         }
         if jumped {
             if let Some(first) = interleaved.get(..self.channels) {
-                for ((offset, last), new) in self.offset.iter_mut().zip(&self.last).zip(first) {
-                    *offset = last - new;
-                }
+                self.declick.start(first);
             }
         }
-        if self.offset.iter().any(|o| *o != 0.0) {
-            for frame in interleaved.chunks_exact_mut(self.channels.max(1)) {
-                for (sample, offset) in frame.iter_mut().zip(&mut self.offset) {
-                    *sample += *offset;
-                    // Straight to zero at the end, so no denormals linger.
-                    *offset -= offset.clamp(-self.step, self.step);
-                }
-            }
-        }
-        if let Some(end) = interleaved.rchunks_exact(self.channels.max(1)).next() {
-            for (last, sample) in self.last.iter_mut().zip(end) {
-                *last = *sample;
-            }
+        for frame in interleaved.chunks_exact_mut(self.channels.max(1)) {
+            self.declick.frame(frame);
         }
     }
 
