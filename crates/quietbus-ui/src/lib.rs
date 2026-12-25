@@ -1,0 +1,33 @@
+//! The Quietbus mixer window.
+//!
+//! It draws with Slint's software renderer, so it needs no GPU. The mixer
+//! behind it ([`mixer::Mixer`]) keeps running while the window is closed.
+
+mod app;
+pub mod cpu;
+pub mod fake;
+#[cfg(target_os = "macos")]
+mod macos;
+pub mod meter;
+pub mod mixer;
+pub mod noise;
+pub mod strip;
+mod view;
+mod window;
+#[cfg(windows)]
+mod windows;
+
+pub use app::{run, StartOptions};
+pub use window::DeskWindow;
+
+/// Code generated from `ui/app.slint`.
+#[allow(
+    missing_docs,
+    unsafe_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+mod generated {
+    slint::include_modules!();
+}

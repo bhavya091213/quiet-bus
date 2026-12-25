@@ -1,0 +1,28 @@
+import "./fonts/BarlowSemiCondensed-Medium.ttf";
+import "./fonts/BarlowSemiCondensed-SemiBold.ttf";
+
+// The blue-grey paint of 1970s broadcast desks, white console tape for names,
+// and lamps that are lit only when something is live.
+export global Theme {
+    out property <string> font: "Barlow Semi Condensed";
+    out property <color> desk: #4f636f;
+    out property <color> desk-deep: #42545e;
+    out property <color> selected: #384852;
+    out property <color> trough: #1a242a;
+    out property <color> key: #2d3c45;
+    out property <color> key-over: #35464f;
+    out property <color> chalk: #f3f1e7;
+    out property <color> chalk-dim: #d9e0df;
+    out property <color> tape: #efede2;
+    out property <color> ink: #1c272d;
+    out property <color> lamp: #f0c365;
+    out property <color> stop: #c2412f;
+    out property <length> text: 14px;
+    out property <length> small: 13px;
+}
+
+// Marks shared by every fader and meter, filled in from Rust.
+export global Ruler {
+    in property <float> zero: 0.76;
+    in property <[float]> marks;
+}

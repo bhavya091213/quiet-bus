@@ -1,0 +1,87 @@
+// What the window shows and what it can ask for. Rust fills it in.
+export struct StripView {
+    key: int,
+    name: string,
+    note: string,
+    problem: string,
+    // The cable the user must make this app play into first, or empty.
+    send-to: string,
+    volume: float,
+    volume-text: string,
+    muted: bool,
+    eq: bool,
+    deesser: bool,
+    compressor: bool,
+    limiter: bool,
+}
+
+export struct KnobView {
+    number: int,
+    effect: int,
+    label: string,
+    value: string,
+    position: float,
+    centre: float,
+}
+
+export struct ChoiceView {
+    label: string,
+    note: string,
+    detail: string,
+    selected: bool,
+    enabled: bool,
+}
+
+export global Desk {
+    in property <StripView> mic;
+    in property <float> mic-level;
+    in property <bool> mic-on;
+    in property <string> mic-input;
+    in property <[string]> mic-inputs;
+    in property <string> mic-advice;
+
+    in property <[ChoiceView]> presets;
+    in property <[ChoiceView]> models;
+    in property <[ChoiceView]> compute;
+    in property <string> noise-delay;
+    in property <bool> room-on;
+    in property <float> room-amount;
+    in property <float> model-amount;
+    in property <bool> model-on;
+    in property <string> room-button;
+    in property <bool> room-button-enabled;
+    in property <string> room-note;
+
+    in property <bool> apps-on;
+    in property <string> apps-problem;
+    in property <[StripView]> apps;
+    in property <[float]> app-levels;
+
+    in property <int> selected;
+    in property <StripView> adjusting;
+    in property <[KnobView]> knobs;
+
+    in property <string> delay;
+    in property <string> app-delay;
+    in property <string> cpu;
+    in property <string> dropouts;
+    in-out property <bool> about-open;
+
+    // Strips are named by key: 0 is the mic.
+    callback select(int);
+    callback volume(int, float);
+    callback mute(int);
+    callback effect(int, int);
+    callback knob(int, float);
+    callback toggle-mic();
+    callback toggle-apps();
+    callback sent-to-cable(int);
+    callback choose-mic(int);
+    callback choose-preset(int);
+    callback choose-model(int);
+    callback choose-compute(int);
+    callback toggle-room();
+    callback set-room-amount(float);
+    callback set-model-amount(float);
+    callback sample-room();
+}
