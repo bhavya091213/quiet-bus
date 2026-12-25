@@ -9,10 +9,12 @@
 mod chain;
 mod gate;
 pub mod host;
+mod live;
 mod params;
 mod rack;
 pub mod scan;
 pub mod vst3;
 
 pub use chain::{Fault, PluginChain};
+pub use live::{ChainFeed, LiveChain};
 pub use rack::{PluginRack, RackEvent, SlotId, SlotInfo};

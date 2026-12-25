@@ -48,12 +48,57 @@ thread it is called on.
 3. `PluginRack::prepare` with the stream format, then hand the chain to the
    backend's `ProcessorFactory`.
 4. Call `poll` with every meter refresh and act on the events.
-5. After adding, moving or removing a plugin, drop the stream and repeat step 3.
+5. After adding, moving or removing a plugin, repeat step 3. Offer the chain to
+   the running stream's feed and drop the stream only if that is refused.
    Until then a removed plugin's place passes audio through.
 
 A `ProcessorFactory` may be called again on a backend thread when the format
 changes. Plugins cannot be prepared there. The factory must return an empty or
 dry processor and ask the UI thread to restart the stream in the new format.
+
+## Replacing plugins while audio runs
+
+`LiveChain` plays a chain and `ChainFeed` replaces it without a restart, as long
+as the total delay and the format stay the same. The audio thread only swaps
+pointers; the old chain goes back to the feed to be freed. A new chain whose
+plugins have a delay starts with that much silence. When the delay differs,
+`offer` gives the chain back and the stream must be restarted with it. A dropped
+stream leaves its newest chain for the next one (`reclaim`), so a restart for
+another reason needs no new preparation. On a mic, `MicChain::with_insert` puts
+the plugins after noise removal and before the strip with its limiter.
+
+## Plugins on mixer strips: design, not built yet
+
+`Mixer` runs on its own thread and plugins must stay on the main thread, so the
+work is split. No plugin object ever crosses.
+
+| Main thread: a desk that is not `Send` | Mixer thread: `Mixer` |
+|---|---|
+| Owns one `PluginRack` per strip | Owns streams and the settings file |
+| Loads, prepares, polls, opens and closes editors | Opens and restarts streams |
+| Edits the list, captures plugin state | Copies changed lists into the settings on `tick` |
+
+They share one locked mailbox per strip, which no audio thread touches:
+
+1. The mixer publishes the saved lists and which strips exist. It opens streams
+   at once and never waits for a plugin.
+2. The `ProcessorFactory` takes the waiting chain, or reclaims the last
+   stream's. If neither fits the format it plays dry and notes the format.
+3. The desk sees the note, prepares the rack for that format and offers the
+   chain to the feed. Only if the delay differs does it leave the chain in the
+   mailbox and ask the mixer to restart that strip. If the format has moved on
+   meanwhile, it prepares again instead.
+4. The desk loads one plugin per tick, so the window stays usable.
+
+Loop guard, for each plugin's own requests and for each strip's format changes:
+wait until requests stop for half a second, then double the wait after every
+restart. After the sixth, stop following and say so. A calm minute or any change
+by the user to that strip starts afresh.
+
+A saved entry holds file, class, name, vendor, bypass and state. An entry that
+cannot be found, loaded, restored or prepared stays in the list with the reason
+and its old state. Before loading a saved plugin the desk writes a marker, so
+one that crashes Quietbus is not loaded again at the next start without asking.
 
 ## When a plugin misbehaves
 

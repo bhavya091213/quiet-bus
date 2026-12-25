@@ -4,12 +4,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::Arc;
 
+use quietbus_core::platform::StreamFormat;
 use quietbus_core::processor::BlockProcessor;
 use quietbus_dsp::{sanitise, MAX_CHANNELS};
 
 use crate::host::{Activated, PluginProcessor, ProcessError, MAX_BLOCK_FRAMES};
 
-const FADE_MS: f32 = 10.0;
+pub(crate) const FADE_MS: f32 = 10.0;
 /// A plugin may fail now and then; this many blocks in a row is a fault.
 const FAILURES_ALLOWED: u8 = 10;
 
@@ -122,6 +123,7 @@ impl Slot {
 pub struct PluginChain {
     slots: Vec<Slot>,
     channels: usize,
+    sample_rate: f32,
     latency: usize,
 }
 
@@ -149,6 +151,16 @@ impl PluginChain {
             latency: plugins.iter().map(|(p, _)| p.latency_frames).sum(),
             slots: plugins.into_iter().map(build).collect(),
             channels,
+            sample_rate,
+        }
+    }
+
+    /// The format it was prepared for.
+    #[must_use]
+    pub fn format(&self) -> StreamFormat {
+        StreamFormat {
+            sample_rate: self.sample_rate,
+            channels: self.channels as u16,
         }
     }
 }
