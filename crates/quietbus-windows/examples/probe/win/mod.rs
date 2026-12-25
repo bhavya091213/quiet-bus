@@ -17,6 +17,7 @@ use stream::{cancelled, pause, Recorder, Source};
 
 use crate::args::{Options, Target};
 use crate::cables;
+use crate::pick::pick;
 use crate::report::{ClickResult, CpuUse, DeviceRow, LoopbackResult, Report};
 use crate::signal::{self, spread, Spread, CLICK_GAP_MS};
 use crate::system;
@@ -211,11 +212,18 @@ fn measure_mic(
     (_, cable): &(Endpoint, Endpoint),
     wanted: Option<&str>,
 ) -> Res<Spread> {
-    let mic = endpoints
+    let mut mics: Vec<&Endpoint> = endpoints
         .iter()
         .filter(|e| !e.plays && e.id != cable.id)
-        .find(|e| wanted.map_or(e.is_default, |text| contains(&e.name, text)))
-        .ok_or("no such mic; choose one with --mic TEXT")?;
+        .collect();
+    let mic = match wanted {
+        Some(text) => pick("mic", mics, text, |mic| &mic.name)?,
+        None => {
+            mics.retain(|mic| mic.is_default);
+            mics.pop()
+                .ok_or("the default input is not a mic; choose one with --mic TEXT")?
+        }
+    };
     warn(&format!(
         "RECORDING {} and {} for {CLAP_SECONDS} seconds. Quietbus must already be \
          sending this mic to the cable. Clap once every two seconds.",
@@ -264,7 +272,7 @@ fn measure_loopback(
         }
         Target::App(_) => None,
     };
-    let sessions = process::sessions(endpoints)?;
+    let sessions = process::sessions(endpoints);
     let chosen = choose(&sessions, target)?;
     let (pid, output) = (chosen.pid, chosen.endpoint.id.clone());
     let app = match target {

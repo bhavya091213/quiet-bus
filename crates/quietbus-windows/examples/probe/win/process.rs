@@ -155,32 +155,44 @@ pub struct Session {
     volume: ISimpleAudioVolume,
 }
 
-/// Lists sessions on every output, without the system sounds.
-pub fn sessions(endpoints: &[Endpoint]) -> Res<Vec<Session>> {
+/// Lists sessions on every output, without the system sounds. An output that
+/// cannot be read is named and skipped, so it does not stop the test of another.
+pub fn sessions(endpoints: &[Endpoint]) -> Vec<Session> {
+    endpoints
+        .iter()
+        .filter(|endpoint| endpoint.plays)
+        .flat_map(|endpoint| {
+            sessions_on(endpoint).unwrap_or_else(|why| {
+                eprintln!("Skipping {}: {why}", endpoint.name);
+                Vec::new()
+            })
+        })
+        .collect()
+}
+
+fn sessions_on(endpoint: &Endpoint) -> Res<Vec<Session>> {
     let mut found = Vec::new();
-    for endpoint in endpoints.iter().filter(|e| e.plays) {
-        let manager: IAudioSessionManager2 = activate(&endpoint.id)?;
-        // SAFETY: plain COM calls on live objects.
-        let list = unsafe { manager.GetSessionEnumerator() }.context("listing apps")?;
-        // SAFETY: as above.
-        let count = unsafe { list.GetCount() }.context("counting apps")?;
-        for index in 0..count {
-            // SAFETY: the index is below the count of this fixed list.
-            let session = unsafe {
-                let control = list.GetSession(index).context("reading an app")?;
-                let control: IAudioSessionControl2 = control.cast().context("reading an app")?;
-                Session {
-                    pid: control.GetProcessId().context("reading an app's process")?,
-                    is_active: control.GetState() == Ok(AudioSessionStateActive),
-                    volume: control.cast().context("reading an app's volume")?,
-                    app: String::new(),
-                    endpoint: endpoint.clone(),
-                }
-            };
-            if session.pid != 0 {
-                let app = process_name(session.pid).unwrap_or_else(|_| "unknown".into());
-                found.push(Session { app, ..session });
+    let manager: IAudioSessionManager2 = activate(&endpoint.id)?;
+    // SAFETY: plain COM calls on live objects.
+    let list = unsafe { manager.GetSessionEnumerator() }.context("listing apps")?;
+    // SAFETY: as above.
+    let count = unsafe { list.GetCount() }.context("counting apps")?;
+    for index in 0..count {
+        // SAFETY: the index is below the count of this fixed list.
+        let session = unsafe {
+            let control = list.GetSession(index).context("reading an app")?;
+            let control: IAudioSessionControl2 = control.cast().context("reading an app")?;
+            Session {
+                pid: control.GetProcessId().context("reading an app's process")?,
+                is_active: control.GetState() == Ok(AudioSessionStateActive),
+                volume: control.cast().context("reading an app's volume")?,
+                app: String::new(),
+                endpoint: endpoint.clone(),
             }
+        };
+        if session.pid != 0 {
+            let app = process_name(session.pid).unwrap_or_else(|_| "unknown".into());
+            found.push(Session { app, ..session });
         }
     }
     Ok(found)

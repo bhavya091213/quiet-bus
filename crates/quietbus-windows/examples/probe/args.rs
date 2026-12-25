@@ -18,7 +18,7 @@ With no options it only reads: Windows build, devices, cables, driver signer.
                         for a few seconds, then restores its volume
   --cpu PID             reads the CPU use of one process for 30 s
   --cable TEXT          use the cable whose adapter name contains TEXT
-  --mic TEXT            use the mic whose name contains TEXT
+  --mic TEXT            use the only mic whose name contains TEXT
   --help                this text
 
 No recording is saved. Press Ctrl+C to stop; volumes are still restored.";

@@ -36,6 +36,8 @@ mod mic;
 #[cfg(any(windows, test))]
 mod mixer;
 #[cfg(windows)]
+mod noise;
+#[cfg(windows)]
 mod processes;
 #[cfg(windows)]
 mod render;
@@ -60,3 +62,5 @@ mod wire;
 
 #[cfg(windows)]
 pub use backend::WindowsPlatform;
+#[cfg(windows)]
+pub use noise::noise_removal;

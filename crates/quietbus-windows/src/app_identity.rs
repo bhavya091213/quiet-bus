@@ -35,13 +35,17 @@ const MAX_PARENTS: usize = 8;
 const MAX_NAME_CHARS: usize = 80;
 
 /// The process that started this one. Windows reuses process ids, so a parent
-/// counts only if it is older than its child.
+/// counts only if it is older than its child. When both hide their start time,
+/// the same program is taken as proof instead.
 pub(crate) fn parent_of(
     child: &ProcessFacts,
     lookup: impl Fn(u32) -> Option<ProcessFacts>,
 ) -> Option<ProcessFacts> {
-    lookup(child.parent)
-        .filter(|parent| matches!((parent.started, child.started), (Some(p), Some(c)) if p <= c))
+    lookup(child.parent).filter(|parent| match (parent.started, child.started) {
+        (Some(parent), Some(child)) => parent <= child,
+        (None, None) => parent.path == child.path,
+        _ => false,
+    })
 }
 
 /// Whether a process belongs to an app that [`group`] listed under `app`.
@@ -236,6 +240,9 @@ mod tests {
         ];
         assert!(owner_path(&table, 6).unwrap().ends_with("webhelper.exe"));
         table[0].1.started = None;
+        assert!(owner_path(&table, 6).unwrap().ends_with("webhelper.exe"));
+        // Two different programs that both hide their start time.
+        table[1].1.started = None;
         assert!(owner_path(&table, 6).unwrap().ends_with("webhelper.exe"));
     }
 

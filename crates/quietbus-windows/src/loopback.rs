@@ -3,6 +3,7 @@
 
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
+use std::time::Instant;
 
 use quietbus_core::platform::{PlatformError, MIC_SAMPLE_RATE};
 use windows::core::{implement, Error, IUnknown, Interface, Ref, HRESULT};
@@ -34,7 +35,6 @@ const FRAME_BYTES: u16 = CHANNELS * 4;
 /// The usual shared-mode period, 10 ms. This virtual device belongs to no real
 /// one whose period could be asked for. Check it on a PC.
 const PERIOD_FRAMES: u32 = SAMPLE_RATE / 100;
-const PATIENCE_MS: u32 = 5_000;
 const DOING: &str = "capturing one app, which needs Windows build 20348 or newer";
 
 /// What to capture, for Windows to read while it works on the activation.
@@ -116,11 +116,18 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl {
 }
 
 /// Opens an event-driven capture of a process tree. The calling thread must have
-/// joined the multithreaded apartment. Gives up early when `quit` is set.
-pub(crate) fn open_process(pid: u32, quit: &Event) -> Result<OpenClient, PlatformError> {
+/// joined the multithreaded apartment. Gives up at `deadline`, or when `quit` is
+/// set.
+pub(crate) fn open_process(
+    pid: u32,
+    deadline: Instant,
+    quit: &Event,
+) -> Result<OpenClient, PlatformError> {
     let done = Arc::new(Event::latch()?);
     let operation = request(pid, &done).map_err(|e| os_error(DOING, &e))?;
-    let problem = match quit.wait_or_for(&done, PATIENCE_MS) {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let left_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+    let problem = match quit.wait_or_for(&done, left_ms) {
         Some(false) => None,
         Some(true) => Some("it was stopped"),
         None => Some("Windows did not answer"),

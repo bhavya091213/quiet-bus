@@ -12,6 +12,8 @@ mod args;
 #[allow(dead_code)]
 #[path = "../src/cables.rs"]
 mod cables;
+#[path = "probe/pick.rs"]
+mod pick;
 #[path = "probe/recording.rs"]
 mod recording;
 #[path = "probe/report.rs"]
