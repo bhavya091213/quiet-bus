@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use quietbus_core::denoise::NeuralModel;
+use quietbus_core::denoise::{DenoiseSettings, NeuralModel};
 use quietbus_mixer::{Mixer, NoiseFactory, Preset, Snapshot, StripId};
 
 use crate::noise::MODELS;
@@ -40,7 +40,7 @@ impl NoiseMenu {
     /// Reads the menu from a factory.
     #[must_use]
     pub fn of(noise: &dyn NoiseFactory) -> Self {
-        let settings = quietbus_core::denoise::DenoiseSettings::default();
+        let settings = DenoiseSettings::default();
         Self {
             latencies: MODELS.map(|(model, ..)| noise.latency_frames(model)),
             presets: Preset::ALL.map(|p| p.apply(settings, noise).is_some()),
@@ -53,6 +53,12 @@ impl NoiseMenu {
     pub fn latency_frames(&self, model: NeuralModel) -> Option<usize> {
         let mut entries = MODELS.iter().zip(self.latencies);
         entries.find(|((m, ..), _)| *m == model)?.1
+    }
+
+    /// The settings after choosing a preset. `None` when no model for it runs.
+    #[must_use]
+    pub fn choose(&self, preset: Preset, noise: DenoiseSettings) -> Option<DenoiseSettings> {
+        preset.choose(noise, |model| self.latency_frames(model).is_some())
     }
 }
 
@@ -108,6 +114,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Engine {
     changes: Option<Sender<Change>>,
     sent: u64,
+    /// What `sent` was after the newest change that a state has to include.
+    awaited: u64,
     /// How many changes were done when the mixer last made progress, and when.
     progress: (u64, Instant),
     board: Arc<Board>,
@@ -136,6 +144,7 @@ impl Engine {
         Ok(Self {
             changes: Some(changes),
             sent: 0,
+            awaited: 0,
             progress: (0, Instant::now()),
             board,
             thread: Some(thread),
@@ -149,10 +158,15 @@ impl Engine {
         &mut self,
         change: impl FnOnce(&mut Mixer) -> Result<(), String> + Send + 'static,
     ) {
+        self.send(Box::new(change));
+        self.awaited = self.sent;
+    }
+
+    fn send(&mut self, change: Change) {
         // Time spent with nothing to do is not time spent waiting.
         self.waited();
         let sender = self.changes.as_ref();
-        if sender.is_some_and(|s| s.send(Box::new(change)).is_ok()) {
+        if sender.is_some_and(|s| s.send(change).is_ok()) {
             self.sent += 1;
         }
     }
@@ -171,7 +185,7 @@ impl Engine {
     /// so a fader being dragged never jumps back.
     pub fn news(&mut self) -> Option<State> {
         let state = lock(&self.board.state).take()?;
-        (state.applied == self.sent).then_some(state)
+        (state.applied >= self.awaited).then_some(state)
     }
 
     /// The newest levels. They only move while the engine is watched.
@@ -185,8 +199,10 @@ impl Engine {
     pub fn set_watched(&mut self, watched: bool) {
         let was_watched = self.board.is_watched.swap(watched, Ordering::Relaxed);
         if watched && !was_watched {
-            // Wakes the thread, which then also sends the current state.
-            self.change(|_| Ok(()));
+            // Wakes the thread, which then also sends the current state. It edits
+            // nothing, so an older state is still welcome: at the start that is
+            // all there is until every stream has opened.
+            self.send(Box::new(|_| Ok(())));
         }
     }
 

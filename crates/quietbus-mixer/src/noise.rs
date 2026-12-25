@@ -186,7 +186,17 @@ impl Preset {
         settings: DenoiseSettings,
         factory: &dyn NoiseFactory,
     ) -> Option<DenoiseSettings> {
-        let runs_here = |model: &NeuralModel| factory.latency_frames(*model).is_some();
+        self.choose(settings, |model| factory.latency_frames(model).is_some())
+    }
+
+    /// [`Preset::apply`] for a window that only knows which models run here.
+    #[must_use]
+    pub fn choose(
+        self,
+        settings: DenoiseSettings,
+        runs_here: impl Fn(NeuralModel) -> bool,
+    ) -> Option<DenoiseSettings> {
+        let runs_here = |model: &NeuralModel| runs_here(*model);
         let model = match self {
             Self::Gaming => NeuralModel::None,
             Self::Meeting => Some(NeuralModel::DeepFilterNet3).filter(runs_here)?,

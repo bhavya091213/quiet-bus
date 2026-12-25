@@ -53,6 +53,8 @@ struct World {
     mic_starts: usize,
     /// How long the pretend driver takes to open the mic.
     opening_time: Duration,
+    /// How long it takes to open the output for apps.
+    bus_opening_time: Duration,
     last_route: Option<MicRoute>,
     frame: u64,
 }
@@ -112,6 +114,7 @@ impl Default for FakePlatform {
             next_id: 0,
             mic_starts: 0,
             opening_time: Duration::ZERO,
+            bus_opening_time: Duration::ZERO,
             last_route: None,
             frame: 0,
         })))
@@ -142,6 +145,11 @@ impl FakePlatform {
     /// Makes the mic slow to open, as some drivers are.
     pub fn open_slowly(&self, time: Duration) {
         self.world().opening_time = time;
+    }
+
+    /// Makes the output for apps slow to open, as Bluetooth can be.
+    pub fn open_output_slowly(&self, time: Duration) {
+        self.world().bus_opening_time = time;
     }
 
     /// Sets what the system says about microphone access.
@@ -432,6 +440,8 @@ impl Platform for FakePlatform {
         _output: OutputTarget,
         _master: ProcessorFactory,
     ) -> Result<Box<dyn AppBus>, PlatformError> {
+        let opening_time = self.world().bus_opening_time;
+        std::thread::sleep(opening_time);
         Ok(Box::new(FakeBus(self.clone())))
     }
 }

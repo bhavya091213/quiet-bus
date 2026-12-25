@@ -84,16 +84,13 @@ impl Strip {
         &self.config
     }
 
-    /// Takes new settings. Stops the stream and returns true if they need
-    /// another one.
+    /// Takes new settings. Returns true if they need another stream; the caller
+    /// then stops this one.
     pub(crate) fn change(&mut self, config: StripConfig) -> bool {
         let restart = needs_restart(&self.config.noise, &config.noise);
         self.config = config;
         self.shared.store(config.heard());
         self.amounts.store(&config.noise);
-        if restart {
-            self.runner.stop();
-        }
         restart
     }
 

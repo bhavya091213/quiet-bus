@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use quietbus_core::denoise::NeuralModel;
 use quietbus_core::platform::{MicPermission, OutputTarget};
-use quietbus_mixer::{Condition, Mixer, Store, StripId};
+use quietbus_mixer::{Condition, Mixer, Preset, Store, StripId};
 use quietbus_ui::engine::Engine;
 use quietbus_ui::fake::{FakeNoise, FakePlatform, FakePlugins};
 use quietbus_ui::strip::Controls;
@@ -17,6 +17,8 @@ use slint::{LogicalPosition, PhysicalSize};
 mod headless;
 use headless::Screen;
 
+/// The preset in the middle.
+const PRESET_MEETING: (f32, f32) = (236.0, 203.0);
 const FRAME: Duration = Duration::from_millis(50);
 
 struct Rig {
@@ -30,14 +32,17 @@ fn rig() -> Rig {
 }
 
 fn rig_with(store: Option<Store>) -> Rig {
-    let rig = starting_rig(store, |_| {});
+    let rig = starting_rig(store, |_, _| {});
     assert!(rig.desk.settle());
     rig.draw();
     rig
 }
 
 /// A window whose mixer has not reported yet. `prepare` runs on its thread.
-fn starting_rig(store: Option<Store>, prepare: impl FnOnce(&mut Mixer) + Send + 'static) -> Rig {
+fn starting_rig(
+    store: Option<Store>,
+    prepare: impl FnOnce(&FakePlatform, &mut Mixer) + Send + 'static,
+) -> Rig {
     let screen = Screen::install(PhysicalSize::new(980, 740), 1.0);
     let platform = FakePlatform::default();
     let fake = platform.clone();
@@ -45,8 +50,8 @@ fn starting_rig(store: Option<Store>, prepare: impl FnOnce(&mut Mixer) + Send + 
     let board = plugins.board();
     let engine = Engine::start(move || {
         let noise = Arc::new(FakeNoise::default());
-        let mut mixer = Mixer::with_plugins(Box::new(fake), noise, store, board);
-        prepare(&mut mixer);
+        let mut mixer = Mixer::with_plugins(Box::new(fake.clone()), noise, store, board);
+        prepare(&fake, &mut mixer);
         mixer
     });
     let desk = DeskWindow::new(engine.unwrap(), plugins).unwrap();
@@ -286,7 +291,7 @@ fn a_second_press_cancels_a_mic_that_is_still_opening() {
 
 #[test]
 fn presses_before_the_first_report_change_nothing() {
-    let rig = starting_rig(None, |mixer| {
+    let rig = starting_rig(None, |_, mixer| {
         mixer.set_mic_on(true);
         std::thread::sleep(Duration::from_millis(300));
     });
@@ -311,6 +316,47 @@ fn a_slow_mixer_is_admitted_and_a_message_can_be_closed() {
     rig.click(936.0, 492.0);
     rig.play(25);
     assert_eq!(rig.desk.notice(), "");
+}
+
+#[test]
+fn a_mic_from_last_time_can_be_muted_while_an_output_is_slow() {
+    let rig = starting_rig(None, |platform, mixer| {
+        platform.open_output_slowly(Duration::from_secs(4));
+        mixer.turn_all_on_at_first_tick();
+        // Slow to list its devices too, which a closed message must not hide.
+        std::thread::sleep(Duration::from_millis(1_500));
+    });
+    rig.play(25);
+    assert!(rig.desk.notice().contains("not being sent yet"));
+    assert_eq!(rig.platform.mic_output(), 0.0);
+    rig.click(936.0, 492.0);
+    rig.play(20);
+    assert!(rig.platform.mic_output() > 0.01, "calls hear the mic");
+    assert!(!rig.desk.notice().contains("not being sent"));
+
+    rig.click(336.0, 119.0);
+    rig.platform.step();
+    for _ in 0..100 {
+        rig.platform.step();
+        assert_eq!(rig.platform.mic_output(), 0.0);
+    }
+    assert!(rig.platform.captured_apps().is_empty(), "still opening");
+    rig.play(25);
+    assert!(rig.desk.notice().starts_with("Still working"));
+    assert!(rig.ask(|mixer| mixer.snapshot().mic.strip.config.is_muted()));
+}
+
+#[test]
+fn mute_right_after_a_preset_keeps_both() {
+    let rig = rig();
+    rig.ask(|mixer| mixer.set_mic_on(true));
+    rig.platform.open_slowly(Duration::from_millis(400));
+    rig.click(PRESET_MEETING.0, PRESET_MEETING.1);
+    rig.click(336.0, 119.0);
+    let mic = rig.ask(|mixer| mixer.snapshot().mic);
+    assert!(mic.strip.config.is_muted());
+    assert_eq!(mic.preset, Some(Preset::Meeting));
+    assert_eq!(mic.strip.config.noise.model, NeuralModel::DeepFilterNet3);
 }
 
 /// Presses while the mixer is stuck, and listens to what calls get.

@@ -170,15 +170,16 @@ fn run_desk(
     only_copy: Option<Rc<OnlyCopy>>,
 ) -> Result<(), PlatformError> {
     let board = plugins.board();
-    let engine = Engine::start(move || make_mixer(board))
-        .map_err(|e| PlatformError::Other(e.to_string()))?;
+    let mixing = options.mixing;
+    let make_mixer = move || {
+        let mut mixer = make_mixer(board);
+        if mixing {
+            mixer.turn_all_on_at_first_tick();
+        }
+        mixer
+    };
+    let engine = Engine::start(make_mixer).map_err(|e| PlatformError::Other(e.to_string()))?;
     let desk = DeskWindow::new(engine, plugins)?;
-    if options.mixing {
-        desk.with_mixer(|mixer| {
-            mixer.set_mic_on(true);
-            mixer.set_apps_on(true);
-        });
-    }
     slot.0.replace(Some(Rc::new(desk)));
     let tray = Tray::new()?;
     tray.set_picture(tray_icon());

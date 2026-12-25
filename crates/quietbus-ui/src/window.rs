@@ -235,6 +235,10 @@ impl Inner {
         }
         self.dismissed.borrow_mut().push(shown);
         self.show_notice();
+        if !self.is_ready() {
+            // Only the mixer's own messages have to be closed there too.
+            return;
+        }
         self.change(|m| {
             m.dismiss_settings_problem();
             Ok(())
@@ -722,11 +726,15 @@ impl DeskWindow {
             }
         });
         on!(on_choose_preset, |inner, row| {
-            if let Some(preset) = at(&Preset::ALL, row).filter(|_| inner.is_ready()) {
-                inner.change(move |m| {
-                    let done = m.apply_preset(preset);
-                    done.then_some(())
-                        .ok_or("This build lacks that model.".into())
+            // Part of the window's own copy at once, or the next edit would send
+            // the old noise settings back.
+            let menu = inner.read(|s| s.menu.clone());
+            if let Some((preset, menu)) = at(&Preset::ALL, row).zip(menu) {
+                inner.configure(view::MIC_KEY, |mut config| {
+                    if let Some(noise) = menu.choose(preset, config.noise) {
+                        config.noise = noise;
+                    }
+                    config
                 });
             }
         });

@@ -54,6 +54,10 @@ pub struct World {
     pub dropped: Vec<&'static str>,
     open: Vec<Open>,
     next_id: usize,
+    /// Stopping the mic hangs, as a broken driver does.
+    pub mic_never_stops: bool,
+    /// A stop hangs now.
+    pub is_stuck: bool,
 }
 
 /// Clones share one computer.
@@ -114,6 +118,8 @@ impl Computer {
             dropped: Vec::new(),
             open: Vec::new(),
             next_id: 0,
+            mic_never_stops: false,
+            is_stuck: false,
         })))
     }
 
@@ -251,6 +257,18 @@ impl ActiveStream for Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
+        let is_mic = |o: &Open| o.id == self.1 && matches!(o.kind, Kind::Mic(_));
+        let hangs = {
+            let mut world = self.0.world();
+            let hangs = world.mic_never_stops && world.open.iter().any(is_mic);
+            world.is_stuck |= hangs;
+            hangs
+        };
+        if hangs {
+            loop {
+                std::thread::park();
+            }
+        }
         let mut world = self.0.world();
         let place = world.open.iter().position(|o| o.id == self.1).unwrap();
         let name = match world.open.remove(place).kind {
