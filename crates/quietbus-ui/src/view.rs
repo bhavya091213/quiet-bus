@@ -199,10 +199,14 @@ pub fn knobs(config: &StripConfig) -> Vec<KnobView> {
 }
 
 pub fn presets(state: &State) -> Vec<ChoiceView> {
+    // From the settings on show, which can be newer than the mixer's answer.
+    let noise = state.snapshot.mic.strip.config.noise;
+    let is_chosen = |p: &Preset| state.menu.choose(*p, noise) == Some(noise);
+    let chosen = Preset::ALL.into_iter().find(is_chosen);
     let rows = Preset::ALL.into_iter().zip(state.menu.presets);
     rows.map(|(preset, enabled)| ChoiceView {
         label: preset.name().into(),
-        selected: state.snapshot.mic.preset == Some(preset),
+        selected: chosen == Some(preset),
         enabled,
         ..ChoiceView::default()
     })
