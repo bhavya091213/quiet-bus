@@ -36,15 +36,44 @@ driver_functions!(Functions {
 
 const LIBRARY: &str = "amd_comgr_2.dll";
 
-const LANGUAGE_HIP: c_int = 3;
-
 const KIND_SOURCE: c_int = 1;
 const KIND_LOG: c_int = 5;
 const KIND_EXECUTABLE: c_int = 8;
 
-const COMPILE_WITH_DEVICE_LIBS: c_int = 0xC;
-const BITCODE_TO_RELOCATABLE: c_int = 4;
-const RELOCATABLE_TO_EXECUTABLE: c_int = 7;
+/// Numbers that AMD changed without renaming the library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Numbers {
+    language_hip: c_int,
+    compile_with_device_libs: c_int,
+    bitcode_to_relocatable: c_int,
+    relocatable_to_executable: c_int,
+}
+
+/// ROCm 6.4 and newer.
+const NEW: Numbers = Numbers {
+    language_hip: 3,
+    compile_with_device_libs: 0xC,
+    bitcode_to_relocatable: 4,
+    relocatable_to_executable: 7,
+};
+
+/// ROCm 6.1 to 6.3, from the same header at tag rocm-6.3.0.
+const OLD: Numbers = Numbers {
+    language_hip: 4,
+    compile_with_device_libs: 0xF,
+    bitcode_to_relocatable: 6,
+    relocatable_to_executable: 9,
+};
+
+/// Likely numbers first. The version does not settle it, because 2.9 may have
+/// been current before the change.
+fn numbers(version: (usize, usize)) -> [Numbers; 2] {
+    if version >= (2, 9) {
+        [NEW, OLD]
+    } else {
+        [OLD, NEW]
+    }
+}
 
 /// Longest compiler output kept in an error.
 const MAX_LOG: usize = 4096;
@@ -95,11 +124,31 @@ impl Compiler {
             .iter()
             .map(|option| c_string(option))
             .collect::<Result<Vec<_>, _>>()?;
+        let [likely, other] = numbers(self.version());
+        // The wrong numbers name steps that refuse this input or make no code.
+        self.compile_with(likely, source, &target, &options)
+            .or_else(|error| {
+                self.compile_with(other, source, &target, &options)
+                    .map_err(|_| error)
+            })
+    }
+
+    fn compile_with(
+        &self,
+        numbers: Numbers,
+        source: &str,
+        target: &CStr,
+        options: &[CString],
+    ) -> Result<Vec<u8>, Error> {
         let input = self.source_set(source)?;
-        let bitcode = self.step(COMPILE_WITH_DEVICE_LIBS, &target, &options, &input)?;
+        let language = Some(numbers.language_hip);
+        let compile = numbers.compile_with_device_libs;
+        let bitcode = self.step(compile, language, target, options, &input)?;
         let optimise = [c"-O3".to_owned()];
-        let object = self.step(BITCODE_TO_RELOCATABLE, &target, &optimise, &bitcode)?;
-        let linked = self.step(RELOCATABLE_TO_EXECUTABLE, &target, &[], &object)?;
+        let generate = numbers.bitcode_to_relocatable;
+        let object = self.step(generate, None, target, &optimise, &bitcode)?;
+        let link = numbers.relocatable_to_executable;
+        let linked = self.step(link, None, target, &[], &object)?;
         self.first(&linked, KIND_EXECUTABLE)?
             .ok_or_else(|| Error::Compiler {
                 call: "amd_comgr_do_action",
@@ -140,6 +189,7 @@ impl Compiler {
     fn step(
         &self,
         action: c_int,
+        language: Option<c_int>,
         target: &CStr,
         options: &[CString],
         input: &Object,
@@ -160,10 +210,10 @@ impl Compiler {
                 "amd_comgr_action_info_set_isa_name",
                 (f.set_isa)(info.handle, target.as_ptr()),
             )?;
-            if action == COMPILE_WITH_DEVICE_LIBS {
+            if let Some(language) = language {
                 self.check(
                     "amd_comgr_action_info_set_language",
-                    (f.set_language)(info.handle, LANGUAGE_HIP),
+                    (f.set_language)(info.handle, language),
                 )?;
             }
             self.check(
@@ -265,6 +315,31 @@ fn c_string(text: &str) -> Result<CString, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_decides_which_numbers_come_first() {
+        assert_eq!(numbers((2, 8)), [OLD, NEW]);
+        assert_eq!(numbers((2, 9)), [NEW, OLD]);
+        assert_eq!(numbers((3, 0)), [NEW, OLD]);
+    }
+
+    /// The set for another driver must give an error, or the second try would
+    /// never happen.
+    #[test]
+    fn only_one_set_of_numbers_works_and_the_other_is_an_error() {
+        let compiler = match Compiler::open() {
+            Ok(compiler) => compiler,
+            Err(error) => return eprintln!("skipped: {error}"),
+        };
+        let works = [NEW, OLD].map(|numbers| {
+            let target = c"amdgcn-amd-amdhsa--gfx1030";
+            let options = [c"-nogpuinc".to_owned()];
+            compiler
+                .compile_with(numbers, "int nothing;", target, &options)
+                .is_ok()
+        });
+        assert!(works[0] != works[1], "{works:?}");
+    }
 
     #[test]
     fn a_syntax_error_reports_the_compiler_log() {

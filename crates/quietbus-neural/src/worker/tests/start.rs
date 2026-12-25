@@ -75,3 +75,37 @@ fn a_start_that_panics_does_not_stop_the_worker() {
     assert!(log.recv_timeout(Duration::from_secs(20)).is_ok());
     assert_eq!(denoiser.status().active(), ActiveCompute::Accelerator);
 }
+
+/// Hangs in its first hop until the other end of the channel is gone.
+struct Hanging(Sender<()>, std::sync::mpsc::Receiver<()>);
+
+impl HopModel for Hanging {
+    fn process_hop(&mut self, _: &[f32; HOP], _: &mut [f32; HOP]) -> Result<(), BackendError> {
+        let _ = self.0.send(());
+        let _ = self.1.recv();
+        Ok(())
+    }
+    fn skip_hop(&mut self, _: &[f32; HOP]) {}
+    fn delay_frames(&self) -> usize {
+        DELAY
+    }
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn dropping_gives_up_on_a_model_that_hangs() {
+    let (entered, hanging) = channel();
+    let (release, released) = channel();
+    let (cpu, _cpu_log) = Fake::boxed(1.0, DELAY, &[]);
+    let mut denoiser = WorkerDenoiser::new(Box::new(Hanging(entered, released)), cpu).unwrap();
+    let _ = denoiser.process(&[0.5; HOP], &mut [0.0; HOP]);
+    let wait = Duration::from_secs(20);
+    hanging.recv_timeout(wait).unwrap();
+    let (say, dropped) = channel();
+    thread::spawn(move || {
+        drop(denoiser);
+        let _ = say.send(());
+    });
+    assert!(dropped.recv_timeout(wait).is_ok(), "the drop hangs too");
+    drop(release);
+}

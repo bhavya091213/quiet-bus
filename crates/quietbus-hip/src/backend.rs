@@ -30,7 +30,9 @@ pub struct HipBackend {
 impl HipBackend {
     /// How long [`HipBackend::new`] lets a hop take. It is half of a 10 ms hop.
     /// The rest is for the worker to notice the hop, for the audio work around
-    /// the network, and for the CPU to redo the hop after a failure.
+    /// the network, and for the CPU to redo the hop after a failure. Audio blocks
+    /// that do not divide a hop evenly leave the worker less time, such as 8 ms
+    /// with 384 frames, so a late hop can then be heard as the raw voice.
     pub const DEADLINE: Duration = Duration::from_millis(5);
 
     /// Compiles the network, loads it and does a trial run. This can take
