@@ -49,17 +49,23 @@ Leave your Mac's own sound output as it is. Never choose Quietbus Mic there.
 open target/macos/Quietbus.app
 ```
 
-1. On the left, under **They hear**, choose your microphone.
+1. On the left, under **They hear**, choose your microphone. **System
+   microphone** follows the input that your Mac uses.
 2. Press **Send my mic**. macOS asks whether Quietbus may use the microphone.
    Allow it.
-3. Speak. The bar beside **Mute** should move.
+3. Speak. The bar beside **Mute** should move, and the line under **They hear**
+   should say "Pick Quietbus Mic as the mic in your call or game."
+
+If **Send my mic** has only an outline, it is on but not working. The text below
+it says why. Fix that, then press **Try again**.
 
 If you refused by mistake, open System Settings, Privacy & Security, Microphone,
 turn Quietbus on, then quit Quietbus and open it again. If you build the app
 again, macOS may ask again.
 
-Closing the window does not stop the sound. To quit, use the Quietbus icon in
-the menu bar and choose **Quit**.
+Closing the window does not stop the sound. To get the window back, click
+Quietbus in the Dock, or its icon in the menu bar and then **Open Quietbus**. To
+quit, choose **Quit** in that menu or press Cmd+Q.
 
 ## 4. Listen to yourself
 
@@ -93,10 +99,11 @@ watery, lower **Remove** or **Strength**.
    This is a different permission from the microphone.
 3. Move the app's volume and press its **Mute**.
 
-If the strip says "No sound arrives", open System Settings, Privacy & Security,
-Screen & System Audio Recording (the name differs a little between macOS
-versions). Allow Quietbus to record system audio, then quit Quietbus and open it
-again. If your apps fall silent, turn **Mix apps** off.
+If a strip says "No sound arrives" while its app is playing, open System
+Settings, Privacy & Security, Screen & System Audio Recording (the name differs a
+little between macOS versions). Allow Quietbus to record system audio, then quit Quietbus and open it
+again. For an app that is quiet, such as Discord while nobody talks, that message
+or "Playing silence" is normal. If your apps fall silent, turn **Mix apps** off.
 
 ## 7. What to report
 
@@ -105,7 +112,7 @@ The line at the bottom of the window shows most of this:
 | Look or listen for | Report |
 |---|---|
 | Delay | "... ms from your mic to the call" and "You hear apps ... ms late" for each choice, and whether you notice it |
-| Dropouts | The number after a few minutes of talking. Does it keep going up? |
+| Dropouts | "No dropouts", or the number after a few minutes of talking. Does it keep going up? |
 | Clicks, crackle, robot voice | When it happens and which choices were on |
 | Voice quality | Which choice sounded best, and which removed parts of words |
 | CPU | "...% of this computer's CPU" while you talk |
