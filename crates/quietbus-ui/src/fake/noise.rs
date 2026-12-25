@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use quietbus_core::denoise::{DenoiseFailed, DenoiseSettings, Denoiser, NeuralModel};
 use quietbus_core::platform::MIC_SAMPLE_RATE;
 
-use crate::noise::{NoiseLibrary, RoomSample};
+use quietbus_mixer::{NoiseFactory, NoiseRequest, RoomProfile};
 
 /// Pretend noise removal: it only delays the audio, as a real model would.
 #[derive(Debug, Default)]
@@ -29,7 +29,7 @@ impl FakeNoise {
     }
 }
 
-impl NoiseLibrary for FakeNoise {
+impl NoiseFactory for FakeNoise {
     fn latency_frames(&self, model: NeuralModel) -> Option<usize> {
         match model {
             NeuralModel::None => Some(0),
@@ -43,35 +43,35 @@ impl NoiseLibrary for FakeNoise {
         true
     }
 
-    fn build(&self, settings: &DenoiseSettings) -> Result<Option<Box<dyn Denoiser>>, String> {
+    fn build(&self, request: NoiseRequest) -> Result<Option<Box<dyn Denoiser>>, String> {
         *self
             .built_with
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(*settings);
+            .unwrap_or_else(PoisonError::into_inner) = Some(request.settings);
         let delay = self
-            .latency_frames(settings.model)
+            .latency_frames(request.settings.model)
             .ok_or("This model is not in this build")?;
         Ok((delay > 0).then(|| Box::new(Delay(vec![0.0; delay].into())) as Box<dyn Denoiser>))
     }
 
-    fn set_amounts(&self, _room: f32, _model: f32) {}
-
-    fn sample_room(&self) {
+    fn start_learning(&self) -> Result<(), String> {
         self.heard.store(0, Ordering::Relaxed);
         self.sampling.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
-    fn room_sample(&self) -> RoomSample {
+    fn learning_progress(&self) -> Option<f32> {
         if !self.sampling.load(Ordering::Relaxed) {
-            return RoomSample::Missing;
+            return None;
         }
-        match self.heard.load(Ordering::Relaxed) {
-            100.. => RoomSample::Ready,
-            percent => {
-                self.heard.fetch_add(4, Ordering::Relaxed);
-                RoomSample::Listening(percent as f32 / 100.0)
-            }
-        }
+        let heard = self.heard.fetch_add(4, Ordering::Relaxed);
+        Some(heard.min(100) as f32 / 100.0)
+    }
+
+    fn take_learned(&self) -> Option<Result<RoomProfile, String>> {
+        let done = self.heard.load(Ordering::Relaxed) >= 100;
+        let was_sampling = done && self.sampling.swap(false, Ordering::Relaxed);
+        was_sampling.then_some(Ok(RoomProfile::Null))
     }
 }
 

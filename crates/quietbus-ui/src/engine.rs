@@ -69,6 +69,18 @@ pub struct State {
     applied: u64,
 }
 
+#[cfg(test)]
+impl State {
+    pub(crate) fn new(snapshot: Snapshot, menu: NoiseMenu) -> Self {
+        Self {
+            snapshot,
+            menu,
+            refusal: None,
+            applied: 0,
+        }
+    }
+}
+
 /// Recent peaks as linear sample values.
 #[derive(Clone, Debug, Default)]
 pub struct Levels {

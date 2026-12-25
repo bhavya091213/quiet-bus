@@ -80,7 +80,13 @@ fn an_uneven_voice_is_distorted() {
     // Half the time at -6 dB. Relative to the mean power that is +2 or -4 dB,
     // so 3.2 dB RMS. The syllables do not split exactly evenly.
     let scene = scene(NoiseKind::Fan);
-    let wobble = |n: usize| if n / 9_600 % 2 == 0 { 1.0 } else { 0.5 };
+    let wobble = |n: usize| {
+        if (n / 9_600).is_multiple_of(2) {
+            1.0
+        } else {
+            0.5
+        }
+    };
     let scores = score(&scene, &remix(&scene, wobble, 1.0), 0);
     near(scores.distortion_db, 3.2, 0.7);
 }

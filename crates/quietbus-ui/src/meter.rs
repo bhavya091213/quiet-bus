@@ -1,9 +1,4 @@
-//! Level metering: a tap on the audio thread and a needle on the UI side.
-
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
-
-use quietbus_core::processor::BlockProcessor;
+//! The scale of the meters and the needles that move on it.
 
 /// Lowest level the ruler shows, in dB.
 pub const RULER_MIN_DB: f32 = -60.0;
@@ -11,51 +6,6 @@ pub const RULER_MIN_DB: f32 = -60.0;
 pub const RULER_MAX_DB: f32 = 12.0;
 /// Gives the range people use more room than the quiet end.
 const RULER_CURVE: f32 = 1.5;
-
-/// Loudest sample since the UI last looked. Written by one audio thread.
-#[derive(Debug, Default)]
-pub struct Level(AtomicU32);
-
-impl Level {
-    /// Remembers `peak` if it is the loudest so far. Safe on the audio thread.
-    fn raise(&self, peak: f32) {
-        // Bits of non-negative floats sort like the floats themselves.
-        self.0.fetch_max(peak.to_bits(), Ordering::Relaxed);
-    }
-
-    /// Returns the loudest sample and starts again from silence.
-    #[must_use]
-    pub fn take(&self) -> f32 {
-        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
-    }
-}
-
-/// Measures what a processor lets out.
-pub struct Metered<P> {
-    inner: P,
-    level: Arc<Level>,
-}
-
-impl<P: BlockProcessor> Metered<P> {
-    /// Wraps `inner`; the UI reads `level`.
-    #[must_use]
-    pub fn new(inner: P, level: Arc<Level>) -> Self {
-        Self { inner, level }
-    }
-}
-
-impl<P: BlockProcessor> BlockProcessor for Metered<P> {
-    fn process(&mut self, interleaved: &mut [f32]) {
-        self.inner.process(interleaved);
-        // `max` drops NaN, so a bad sample can never stick in the meter.
-        let peak = interleaved.iter().fold(0.0_f32, |p, s| p.max(s.abs()));
-        self.level.raise(peak);
-    }
-
-    fn latency_frames(&self) -> usize {
-        self.inner.latency_frames()
-    }
-}
 
 /// Where a level sits on the ruler, from 0.0 to 1.0. The fader and the meter
 /// share it, so 0 dB is the same place for both.
@@ -100,27 +50,6 @@ impl Needle {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Half;
-    impl BlockProcessor for Half {
-        fn process(&mut self, audio: &mut [f32]) {
-            audio.iter_mut().for_each(|s| *s *= 0.5);
-        }
-        fn latency_frames(&self) -> usize {
-            7
-        }
-    }
-
-    #[test]
-    fn meters_the_processed_audio_and_keeps_the_loudest_block() {
-        let level = Arc::new(Level::default());
-        let mut metered = Metered::new(Half, Arc::clone(&level));
-        metered.process(&mut [0.2, -0.8]);
-        metered.process(&mut [0.1, f32::NAN]);
-        assert_eq!(level.take(), 0.4);
-        assert_eq!(level.take(), 0.0);
-        assert_eq!(metered.latency_frames(), 7);
-    }
 
     #[test]
     fn the_ruler_reads_back_what_was_set() {

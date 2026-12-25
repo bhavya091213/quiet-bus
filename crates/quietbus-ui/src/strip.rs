@@ -1,11 +1,9 @@
 //! One strip's settings, as the window edits them.
 
-use std::sync::Arc;
-
-use quietbus_dsp::{SharedSettings, StripSettings};
+use quietbus_dsp::StripSettings;
 use quietbus_mixer::StripConfig;
 
-use crate::meter::{ruler_db, ruler_position, Level};
+use crate::meter::{ruler_db, ruler_position};
 
 /// The four effects every strip has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,127 +157,6 @@ pub fn decibels(db: f32) -> String {
     }
 }
 
-/// Settings of one strip, and the line to its audio thread.
-pub struct Strip {
-    settings: StripSettings,
-    /// The shared settings have no EQ switch, so off is sent as a flat EQ.
-    eq_on: bool,
-    shared: Arc<SharedSettings>,
-    level: Arc<Level>,
-}
-
-impl Strip {
-    /// A strip for a voice: rumble filter and pop limiter on.
-    #[must_use]
-    pub fn for_mic() -> Self {
-        Self::new(StripSettings::default(), true)
-    }
-
-    /// A strip for an app. Only the pop limiter is on, so music keeps its bass.
-    #[must_use]
-    pub fn for_app() -> Self {
-        let settings = StripSettings {
-            high_pass_hz: 20.0,
-            ..StripSettings::default()
-        };
-        Self::new(settings, false)
-    }
-
-    fn new(settings: StripSettings, eq_on: bool) -> Self {
-        let strip = Self {
-            settings,
-            eq_on,
-            shared: Arc::new(SharedSettings::new(settings)),
-            level: Arc::default(),
-        };
-        strip.publish();
-        strip
-    }
-
-    fn publish(&self) {
-        let mut sent = self.settings;
-        if !self.eq_on {
-            sent.high_pass_on = 0.0;
-            sent.low_gain_db = 0.0;
-            sent.mid_gain_db = 0.0;
-            sent.high_gain_db = 0.0;
-        }
-        self.shared.store(sent);
-    }
-
-    /// What the audio thread reads.
-    #[must_use]
-    pub fn shared(&self) -> Arc<SharedSettings> {
-        Arc::clone(&self.shared)
-    }
-
-    /// The strip's meter.
-    #[must_use]
-    pub fn level(&self) -> Arc<Level> {
-        Arc::clone(&self.level)
-    }
-
-    /// The settings as the user left them, whatever is switched on.
-    #[must_use]
-    pub fn settings(&self) -> &StripSettings {
-        &self.settings
-    }
-
-    /// Whether an effect is on.
-    #[must_use]
-    pub fn is_on(&self, effect: Effect) -> bool {
-        match effect {
-            Effect::Eq => self.eq_on,
-            Effect::DeEsser => self.settings.deesser_on > 0.5,
-            Effect::Compressor => self.settings.compressor_on > 0.5,
-            Effect::PopLimiter => self.settings.limiter_on > 0.5,
-        }
-    }
-
-    /// Switches an effect.
-    pub fn set_on(&mut self, effect: Effect, on: bool) {
-        let value = f32::from(u8::from(on));
-        match effect {
-            Effect::Eq => self.eq_on = on,
-            Effect::DeEsser => self.settings.deesser_on = value,
-            Effect::Compressor => self.settings.compressor_on = value,
-            Effect::PopLimiter => self.settings.limiter_on = value,
-        }
-        self.publish();
-    }
-
-    /// Moves one slider and switches its effect on, so the change is heard.
-    pub fn turn(&mut self, knob: &Knob, position: f32) {
-        (knob.set)(&mut self.settings, knob.value_at(position));
-        self.set_on(knob.effect, true);
-    }
-
-    /// Whether the strip is muted.
-    #[must_use]
-    pub fn is_muted(&self) -> bool {
-        self.settings.mute > 0.5
-    }
-
-    /// Mutes or unmutes.
-    pub fn set_muted(&mut self, muted: bool) {
-        self.settings.mute = f32::from(u8::from(muted));
-        self.publish();
-    }
-
-    /// Fader position on the ruler.
-    #[must_use]
-    pub fn volume(&self) -> f32 {
-        ruler_position(self.settings.output_gain_db)
-    }
-
-    /// Moves the fader to a place on the ruler. It catches at 0 dB.
-    pub fn set_volume(&mut self, position: f32) {
-        let db = ruler_db(position);
-        self.settings.output_gain_db = if db.abs() < 0.4 { 0.0 } else { db };
-        self.publish();
-    }
-}
-
 /// What the window's buttons and sliders do to a strip. Each returns a changed
 /// copy.
 pub trait Controls: Sized {
@@ -358,32 +235,12 @@ mod tests {
     }
 
     #[test]
-    fn switching_the_eq_off_keeps_the_users_curve() {
-        let mut strip = Strip::for_mic();
-        strip.turn(knob("Low"), 1.0);
-        assert_eq!(strip.shared().load().low_gain_db, 18.0);
-        strip.set_on(Effect::Eq, false);
-        assert_eq!(strip.shared().load().low_gain_db, 0.0);
-        assert_eq!(strip.shared().load().high_pass_on, 0.0);
-        strip.set_on(Effect::Eq, true);
-        assert_eq!(strip.shared().load().low_gain_db, 18.0);
-    }
-
-    #[test]
-    fn an_app_strip_starts_with_only_pop_protection() {
-        let sent = Strip::for_app().shared().load();
-        assert_eq!((sent.high_pass_on, sent.limiter_on), (0.0, 1.0));
-    }
-
-    #[test]
     fn every_slider_covers_a_legal_range_and_reads_back() {
         for knob in KNOBS {
             for place in [0.0, 0.25, 0.5, 1.0] {
-                let mut strip = Strip::for_mic();
-                strip.turn(knob, place);
-                let sent = strip.shared().load();
-                assert_eq!((knob.get)(&sent), (knob.get)(strip.settings()));
-                let back = knob.position(strip.settings());
+                let strip = StripConfig::for_mic().turned(knob, place);
+                assert_eq!(strip.sound, strip.sound.sanitised());
+                let back = knob.position(&strip.sound);
                 assert!((back - place).abs() < 0.03, "{} at {place}", knob.label);
                 assert!(strip.is_on(knob.effect));
             }
@@ -391,15 +248,9 @@ mod tests {
     }
 
     #[test]
-    fn fader_and_mute_reach_the_audio_side() {
-        let mut strip = Strip::for_app();
-        strip.set_volume(ruler_position(-12.0));
-        strip.set_muted(true);
-        let sent = strip.shared().load();
-        assert!((sent.output_gain_db + 12.0).abs() < 0.01);
-        assert_eq!(sent.mute, 1.0);
-        strip.set_volume(ruler_position(0.2));
-        assert_eq!(strip.settings().output_gain_db, 0.0);
+    fn the_fader_catches_at_zero() {
+        let strip = StripConfig::for_app().with_volume(ruler_position(0.2));
+        assert_eq!(strip.sound.output_gain_db, 0.0);
     }
 
     #[test]

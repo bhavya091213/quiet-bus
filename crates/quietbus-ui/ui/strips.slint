@@ -73,26 +73,7 @@ export component AppRow inherits Rectangle {
         VerticalLayout {
             alignment: start;
             Volume { strip: root.strip; level: root.level; }
-            if root.strip.problem == "" && root.strip.send-to == "": EffectButtons { strip: root.strip; }
-            if root.strip.problem == "" && root.strip.send-to != "": HorizontalLayout {
-                spacing: 8px;
-                Label {
-                    text: "In sound settings, set its output to " + root.strip.send-to + ".";
-                    font-size: Theme.small;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
-                }
-                VerticalLayout {
-                    alignment: start;
-                    LampButton {
-                        text: "Done";
-                        hint: root.strip.name + " now plays into " + root.strip.send-to;
-                        is-switch: false;
-                        pressed => { Desk.sent-to-cable(root.strip.key); }
-                    }
-                }
-            }
+            if root.strip.problem == "": EffectButtons { strip: root.strip; }
             if root.strip.problem != "": Label {
                 text: root.strip.problem;
                 font-size: Theme.small;

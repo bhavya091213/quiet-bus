@@ -1,93 +1,107 @@
 //! Turns the mixer's state into what the window shows. Draws nothing itself.
 
-use quietbus_core::denoise::NeuralModel;
-use quietbus_core::platform::StreamStats;
+use quietbus_core::denoise::{ComputeTarget, NeuralModel};
+use quietbus_core::platform::{OutputTarget, StreamStats};
+use quietbus_mixer::{
+    AppSnapshot, Condition, MicSnapshot, Preset, Room, Snapshot, StripConfig, StripId,
+    StripSnapshot,
+};
 use slint::{ModelRc, SharedString, VecModel};
 
+use crate::engine::State;
 use crate::generated::{ChoiceView, KnobView, StripView};
-use crate::mixer::{App, Condition, Mixer};
-use crate::noise::{delay_in_words, frames_to_ms, included_models, Preset, RoomSample, COMPUTE};
-use crate::strip::{decibels, Effect, Strip, KNOBS};
+use crate::noise::{delay_in_words, frames_to_ms, COMPUTE, MODELS};
+use crate::strip::{decibels, Controls, Effect, KNOBS};
 
-/// Key of the mic strip. Apps follow it in the order they were first seen.
+/// Key of the mic strip. An app's key is its number plus one.
 pub const MIC_KEY: i32 = 0;
+/// First line of the output list.
+pub const FOLLOW_SYSTEM: &str = "System output";
 
-/// Place in [`Mixer::apps`] for a strip key.
-pub fn app_index(key: i32) -> Option<usize> {
-    usize::try_from(key).ok()?.checked_sub(1)
+pub fn app_key(number: usize) -> i32 {
+    i32::try_from(number + 1).unwrap_or(i32::MAX)
 }
 
-fn strip_view(key: i32, name: &str, note: &str, problem: String, strip: &Strip) -> StripView {
+/// The mixer's name for a strip key. `None` when that app has quit.
+pub fn strip_id(snapshot: &Snapshot, key: i32) -> Option<StripId> {
+    if key == MIC_KEY {
+        return Some(StripId::Mic);
+    }
+    let app = snapshot.apps.iter().find(|a| app_key(a.number) == key)?;
+    Some(StripId::App(app.id.clone()))
+}
+
+/// The settings behind a strip key, to edit the window's own copy.
+pub fn config_mut(snapshot: &mut Snapshot, key: i32) -> Option<&mut StripConfig> {
+    if key == MIC_KEY {
+        return Some(&mut snapshot.mic.strip.config);
+    }
+    let mut apps = snapshot.apps.iter_mut();
+    let app = apps.find(|a| app_key(a.number) == key)?;
+    Some(&mut app.strip.config)
+}
+
+fn strip_view(key: i32, name: &str, note: &str, strip: &StripSnapshot) -> StripView {
+    let config = &strip.config;
+    let problem = match &strip.condition {
+        Condition::Problem(text) => text.as_str(),
+        _ => "",
+    };
     StripView {
         key,
         name: name.into(),
         note: note.into(),
         problem: problem.into(),
-        send_to: SharedString::default(),
-        volume: strip.volume(),
-        volume_text: format!("{} dB", decibels(strip.settings().output_gain_db)).into(),
-        muted: strip.is_muted(),
-        eq: strip.is_on(Effect::Eq),
-        deesser: strip.is_on(Effect::DeEsser),
-        compressor: strip.is_on(Effect::Compressor),
-        limiter: strip.is_on(Effect::PopLimiter),
+        volume: config.volume(),
+        volume_text: format!("{} dB", decibels(config.sound.output_gain_db)).into(),
+        muted: config.is_muted(),
+        eq: config.is_on(Effect::Eq),
+        deesser: config.is_on(Effect::DeEsser),
+        compressor: config.is_on(Effect::Compressor),
+        limiter: config.is_on(Effect::PopLimiter),
     }
 }
 
-fn problem(condition: Condition) -> String {
-    match condition {
-        Condition::Problem(text) => text,
-        _ => String::new(),
-    }
-}
-
-pub fn mic(mixer: &Mixer) -> StripView {
-    let problem = problem(mixer.mic_condition());
-    strip_view(MIC_KEY, "You", "", problem, &mixer.mic.strip)
+pub fn mic(mic: &MicSnapshot) -> StripView {
+    strip_view(MIC_KEY, "You", "", &mic.strip)
 }
 
 /// What to do next with the mic.
-pub fn mic_advice(mixer: &Mixer) -> String {
-    match (mixer.mic_condition(), mixer.virtual_mic_name()) {
+pub fn mic_advice(mic: &MicSnapshot) -> String {
+    match (&mic.strip.condition, &mic.virtual_mic) {
         (Condition::Running, Some(name)) => format!("Pick {name} as the mic in your call or game."),
         (Condition::Starting, _) => "Waiting for the microphone.".into(),
+        (_, None) => "The Quietbus mic is not installed, so calls cannot hear you yet.".into(),
         _ => "Your mic is not being sent.".into(),
     }
 }
 
-fn app(mixer: &Mixer, index: usize, app: &App) -> StripView {
-    let condition = mixer.app_condition(app);
-    let note = match (&condition, app.app.is_playing) {
+fn app(app: &AppSnapshot) -> StripView {
+    let note = match (&app.strip.condition, app.is_playing) {
         (Condition::Running, true) => "Mixed by Quietbus",
+        (Condition::Starting, _) => "Starting",
         (_, true) => "Playing",
         (_, false) => "Silent",
     };
-    let key = i32::try_from(index + 1).unwrap_or(i32::MAX);
-    StripView {
-        send_to: mixer.cable_needed(app).unwrap_or_default().into(),
-        ..strip_view(key, &app.app.name, note, problem(condition), &app.strip)
-    }
+    strip_view(app_key(app.number), &app.name, note, &app.strip)
 }
 
 /// Strips of the apps that run now.
-pub fn apps(mixer: &Mixer) -> Vec<StripView> {
-    let all = mixer.apps.iter().enumerate();
-    all.filter(|(_, a)| a.is_present)
-        .map(|(index, a)| app(mixer, index, a))
-        .collect()
+pub fn apps(snapshot: &Snapshot) -> Vec<StripView> {
+    snapshot.apps.iter().map(app).collect()
 }
 
 /// The strip with this key, or the mic when its app has quit.
-pub fn adjusted(mixer: &Mixer, key: i32) -> (StripView, &Strip) {
-    let found = app_index(key).and_then(|i| Some((i, mixer.apps.get(i)?)));
-    match found.filter(|(_, a)| a.is_present) {
-        Some((i, a)) => (app(mixer, i, a), &a.strip),
-        None => (mic(mixer), &mixer.mic.strip),
+pub fn adjusted(snapshot: &Snapshot, key: i32) -> (StripView, &StripConfig) {
+    let mut apps = snapshot.apps.iter();
+    match apps.find(|a| app_key(a.number) == key) {
+        Some(found) => (app(found), &found.strip.config),
+        None => (mic(&snapshot.mic), &snapshot.mic.strip.config),
     }
 }
 
-pub fn knobs(strip: &Strip) -> Vec<KnobView> {
-    let settings = strip.settings();
+pub fn knobs(config: &StripConfig) -> Vec<KnobView> {
+    let settings = &config.sound;
     let views = KNOBS.iter().zip(0..).map(|(knob, number)| KnobView {
         number,
         effect: knob.effect as i32,
@@ -99,79 +113,97 @@ pub fn knobs(strip: &Strip) -> Vec<KnobView> {
     views.collect()
 }
 
-pub fn presets(mixer: &Mixer) -> Vec<ChoiceView> {
-    let now = mixer.mic.noise;
-    let views = Preset::ALL.map(|preset| {
-        let applied = preset.apply(now, mixer.noise_library());
-        ChoiceView {
-            label: preset.name().into(),
-            selected: applied == Some(now),
-            enabled: applied.is_some(),
-            ..ChoiceView::default()
-        }
-    });
-    views.into()
-}
-
-pub fn models(mixer: &Mixer) -> Vec<ChoiceView> {
-    let library = mixer.noise_library();
-    let rows = included_models(library).into_iter();
-    rows.map(|(model, label, note)| {
-        let frames = library.latency_frames(model).unwrap_or(0);
-        let detail = match frames {
-            0 => "No delay".into(),
-            frames => format!("+{:.0} ms", frames_to_ms(frames)),
-        };
-        ChoiceView {
-            label: label.into(),
-            note: note.into(),
-            detail: detail.into(),
-            selected: mixer.mic.noise.model == model,
-            enabled: true,
-        }
+pub fn presets(state: &State) -> Vec<ChoiceView> {
+    let rows = Preset::ALL.into_iter().zip(state.menu.presets);
+    rows.map(|(preset, enabled)| ChoiceView {
+        label: preset.name().into(),
+        selected: state.snapshot.mic.preset == Some(preset),
+        enabled,
+        ..ChoiceView::default()
     })
     .collect()
 }
 
-pub fn compute(mixer: &Mixer) -> Vec<ChoiceView> {
-    let accelerator = mixer.noise_library().has_accelerator();
+/// The models this build can run, in the order they are listed.
+pub fn offered(state: &State) -> Vec<NeuralModel> {
+    let models = MODELS.into_iter().map(|(model, ..)| model);
+    models
+        .filter(|m| state.menu.latency_frames(*m).is_some())
+        .collect()
+}
+
+pub fn models(state: &State) -> Vec<ChoiceView> {
+    let rows = MODELS.into_iter().filter_map(|(model, label, note)| {
+        let detail = match state.menu.latency_frames(model)? {
+            0 => "No delay".into(),
+            frames => format!("+{:.0} ms", frames_to_ms(frames)),
+        };
+        Some(ChoiceView {
+            label: label.into(),
+            note: note.into(),
+            detail: detail.into(),
+            selected: state.snapshot.mic.strip.config.noise.model == model,
+            enabled: true,
+        })
+    });
+    rows.collect()
+}
+
+pub fn compute(state: &State) -> Vec<ChoiceView> {
+    let chosen = state.snapshot.mic.strip.config.noise.compute;
     let views = COMPUTE.map(|(target, label)| ChoiceView {
         label: label.into(),
-        selected: mixer.mic.noise.compute == target,
-        enabled: accelerator || target != quietbus_core::denoise::ComputeTarget::Accelerator,
+        selected: chosen == target,
+        enabled: state.menu.has_accelerator || target != ComputeTarget::Accelerator,
         ..ChoiceView::default()
     });
     views.into()
 }
 
-/// What the chosen noise removal means for the delay.
-pub fn noise_delay(mixer: &Mixer) -> String {
-    let frames = mixer.noise_library().latency_frames(mixer.mic.noise.model);
+/// Why noise removal does not work, or what it means for the delay.
+pub fn noise_delay(state: &State) -> String {
+    let strip = &state.snapshot.mic.strip;
+    if let Some(problem) = &strip.noise_problem {
+        return problem.clone();
+    }
+    let frames = state.menu.latency_frames(strip.config.noise.model);
     delay_in_words(frames_to_ms(frames.unwrap_or(0)))
 }
 
-pub fn model_on(mixer: &Mixer) -> bool {
-    mixer.mic.noise.model != NeuralModel::None
-}
-
 /// Button text, whether it can be pressed, and the note beside it.
-pub fn room(mixer: &Mixer) -> (&'static str, bool, String) {
-    let running = mixer.mic_condition() == Condition::Running;
-    let sample = mixer.noise_library().room_sample();
-    match sample {
-        RoomSample::Listening(done) => (
+pub fn room(mic: &MicSnapshot) -> (&'static str, bool, String) {
+    let running = mic.strip.condition == Condition::Running;
+    match (mic.room, &mic.room_problem) {
+        (Room::Listening(done), _) => (
             "Listening",
             false,
             format!("Stay quiet. {:.0}% done.", done * 100.0),
         ),
         _ if !running => ("Sample my room", false, "Turn on Send my mic first.".into()),
-        RoomSample::Missing => (
+        (_, Some(problem)) => ("Sample again", true, problem.clone()),
+        (Room::Missing, _) => (
             "Sample my room",
             true,
             "Learns your fan and AC. Stay quiet.".into(),
         ),
-        RoomSample::Ready => ("Sample again", true, "Your room is sampled.".into()),
+        (Room::Ready, _) => ("Sample again", true, "Your room is sampled.".into()),
     }
+}
+
+/// Names for the output list; the system's choice comes first.
+pub fn outputs(snapshot: &Snapshot) -> Vec<String> {
+    let devices = snapshot.outputs.iter().map(|d| d.name.clone());
+    std::iter::once(FOLLOW_SYSTEM.into())
+        .chain(devices)
+        .collect()
+}
+
+pub fn output(snapshot: &Snapshot) -> String {
+    let OutputTarget::Device { id, .. } = &snapshot.output else {
+        return FOLLOW_SYSTEM.into();
+    };
+    let found = snapshot.outputs.iter().find(|d| d.id == *id);
+    found.map_or("Unplugged output".into(), |d| d.name.clone())
 }
 
 pub fn delay(stats: Option<StreamStats>) -> String {
@@ -180,24 +212,33 @@ pub fn delay(stats: Option<StreamStats>) -> String {
     })
 }
 
-/// Delay of what the user hears. Empty while no app is mixed.
-pub fn app_delay(stats: Option<StreamStats>) -> String {
-    stats.map_or(String::new(), |s| {
-        format!("You hear apps {:.0} ms late", s.latency_ms)
-    })
+/// Delay of what the user hears: the shared output plus the slowest app.
+pub fn app_delay(snapshot: &Snapshot) -> String {
+    let own = snapshot.apps.iter().filter_map(|a| a.strip.stats);
+    let slowest = own.map(|s| s.latency_ms).reduce(f32::max);
+    match (snapshot.output_stats, slowest) {
+        (Some(shared), Some(own)) => {
+            format!("You hear apps {:.0} ms late", shared.latency_ms + own)
+        }
+        _ => String::new(),
+    }
 }
 
-/// Trouble someone would hear, most useful first. Counts the mic and the apps.
-pub fn dropouts(
-    mic: Option<StreamStats>,
-    apps: Option<StreamStats>,
-    noise_is_late: bool,
-) -> String {
+/// Every dropout someone would hear. `None` while nothing runs.
+pub fn dropout_count(snapshot: &Snapshot) -> Option<u32> {
+    let apps = snapshot.apps.iter().map(|a| a.strip.stats);
+    let all = apps.chain([snapshot.mic.strip.stats, snapshot.output_stats]);
+    all.flatten()
+        .map(|s| u32::try_from(s.dropouts).unwrap_or(u32::MAX))
+        .reduce(u32::saturating_add)
+}
+
+/// Trouble someone would hear, most useful first.
+pub fn dropouts(count: Option<u32>, noise_is_late: bool) -> String {
     if noise_is_late {
         return "Noise removal cannot keep up. Pick a lighter model.".into();
     }
-    let running = [mic, apps].into_iter().flatten();
-    match running.map(|s| s.dropouts).reduce(|a, b| a + b) {
+    match count {
         None => String::new(),
         Some(0) => "No dropouts".into(),
         Some(1) => "1 dropout".into(),
@@ -211,67 +252,70 @@ pub fn cpu(share: Option<f32>) -> String {
     })
 }
 
-pub fn strings(values: impl Iterator<Item = String>) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from_iter(values.map(SharedString::from)))
+pub fn strings(values: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from_iter(
+        values.into_iter().map(SharedString::from),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::fake::{FakeNoise, FakePlatform};
     use std::sync::Arc;
+
+    use super::*;
+    use crate::engine::NoiseMenu;
+    use crate::fake::{FakeNoise, FakePlatform};
+    use quietbus_mixer::Mixer;
 
     fn mixer() -> Mixer {
         let platform = Box::new(FakePlatform::default());
-        Mixer::new(platform, Arc::new(FakeNoise::default()))
+        Mixer::new(platform, Arc::new(FakeNoise::default()), None)
     }
 
     #[test]
     fn the_room_can_only_be_sampled_while_the_mic_runs() {
         let mut mixer = mixer();
-        assert!(!room(&mixer).1);
+        assert!(!room(&mixer.snapshot().mic).1);
         mixer.set_mic_on(true);
-        assert!(room(&mixer).1);
-        mixer.noise_library().sample_room();
-        assert!(room(&mixer).2.starts_with("Stay quiet"));
+        assert!(room(&mixer.snapshot().mic).1);
+        mixer.sample_room().unwrap();
+        assert!(room(&mixer.snapshot().mic).2.starts_with("Stay quiet"));
     }
 
     #[test]
     fn models_missing_from_the_build_are_not_listed() {
-        let models = models(&mixer());
+        let mixer = mixer();
+        let state = State::new(mixer.snapshot(), NoiseMenu::of(mixer.noise()));
+        let models = models(&state);
         assert_eq!(models[1].detail, "+20 ms");
-        assert!(models.iter().all(|m| m.enabled));
         assert!(models.iter().all(|m| m.label != "DPDFNet-8"));
+        assert_eq!(models.len(), offered(&state).len());
     }
 
     #[test]
     fn adjusting_falls_back_to_the_mic_when_an_app_quits() {
-        let mut mixer = mixer();
-        assert_eq!(adjusted(&mixer, 1).0.name, "Discord");
-        mixer.apps[0].is_present = false;
-        assert_eq!(adjusted(&mixer, 1).0.key, MIC_KEY);
+        let mut snapshot = mixer().snapshot();
+        let key = app_key(snapshot.apps[0].number);
+        assert_eq!(adjusted(&snapshot, key).0.name, "Discord");
+        snapshot.apps.remove(0);
+        assert_eq!(adjusted(&snapshot, key).0.key, MIC_KEY);
+        assert_eq!(strip_id(&snapshot, key), None);
     }
 
     #[test]
-    fn app_dropouts_count_also_while_the_mic_is_off() {
-        let lossy = StreamStats {
-            dropouts: 2,
-            latency_ms: 12.0,
+    fn app_dropouts_and_the_shared_output_count_while_the_mic_is_off() {
+        let lossy = |dropouts, latency_ms| {
+            Some(StreamStats {
+                dropouts,
+                latency_ms,
+            })
         };
-        assert_eq!(dropouts(None, Some(lossy), false), "2 dropouts");
-        assert_eq!(dropouts(Some(lossy), Some(lossy), false), "4 dropouts");
-        assert_eq!(dropouts(None, None, false), "");
-        assert_eq!(app_delay(Some(lossy)), "You hear apps 12 ms late");
-    }
-
-    #[test]
-    fn slow_noise_removal_is_the_first_thing_to_report() {
-        let stats = StreamStats {
-            dropouts: 3,
-            latency_ms: 8.4,
-        };
-        assert_eq!(dropouts(Some(stats), None, false), "3 dropouts");
-        assert!(dropouts(Some(stats), None, true).contains("lighter model"));
-        assert_eq!(delay(Some(stats)), "8 ms from your mic to the call");
+        let mut snapshot = mixer().snapshot();
+        assert_eq!(dropouts(dropout_count(&snapshot), false), "");
+        snapshot.apps[0].strip.stats = lossy(2, 5.0);
+        snapshot.output_stats = lossy(1, 7.0);
+        assert_eq!(dropouts(dropout_count(&snapshot), false), "3 dropouts");
+        assert!(dropouts(Some(3), true).contains("lighter model"));
+        assert_eq!(app_delay(&snapshot), "You hear apps 12 ms late");
     }
 }

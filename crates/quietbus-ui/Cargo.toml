@@ -10,7 +10,19 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "quietbus-ui"
+path = "src/main.rs"
+required-features = ["app"]
+
+[features]
+default = ["app"]
+# The program itself. Without it the window library builds alone, which a Mac
+# can also lint for Windows: the neural models need the Windows SDK.
+app = ["dep:quietbus-noise", "dep:quietbus-macos", "dep:quietbus-windows"]
+
 [dependencies]
+quietbus-noise = { workspace = true, optional = true }
 quietbus-core.workspace = true
 quietbus-dsp.workspace = true
 quietbus-mixer.workspace = true
@@ -18,10 +30,12 @@ cpu-time = "1"
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "system-tray", "unstable-winit-030"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+quietbus-macos = { workspace = true, optional = true }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColorSpace", "NSResponder", "NSWindow"] }
 
 [target.'cfg(windows)'.dependencies]
+quietbus-windows = { workspace = true, optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]

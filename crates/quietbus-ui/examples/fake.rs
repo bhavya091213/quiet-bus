@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use quietbus_mixer::Mixer;
 use quietbus_ui::fake::{FakeNoise, FakePlatform};
 use quietbus_ui::StartOptions;
 
@@ -21,5 +22,6 @@ fn main() -> Result<(), slint::PlatformError> {
         mixing: true,
         hidden: has("hidden"),
     };
-    quietbus_ui::run(Box::new(platform), Arc::new(FakeNoise::default()), options)
+    let make = || Mixer::new(Box::new(platform), Arc::new(FakeNoise::default()), None);
+    quietbus_ui::run(make, options)
 }

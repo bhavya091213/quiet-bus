@@ -1,6 +1,6 @@
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { Theme, Ruler } from "theme.slint";
-import { Label, LampButton, Tape, Knob } from "controls.slint";
+import { Label, LampButton, Tape, Knob, Picker } from "controls.slint";
 import { Desk, StripView, KnobView, ChoiceView } from "desk.slint";
 import { MicColumn, AppRow } from "strips.slint";
 
@@ -126,7 +126,15 @@ export component MixerWindow inherits Window {
                 HorizontalLayout {
                     padding: 14px;
                     padding-bottom: 6px;
-                    Label { text: "You hear"; font-size: 21px; font-weight: 600; horizontal-stretch: 1; }
+                    spacing: 14px;
+                    Label { text: "You hear"; font-size: 21px; font-weight: 600; vertical-alignment: center; }
+                    Picker {
+                        horizontal-stretch: 1;
+                        hint: "Where you hear apps";
+                        text: Desk.output;
+                        options: Desk.outputs;
+                        picked(i) => { Desk.choose-output(i); }
+                    }
                     LampButton { text: "Mix apps"; solid: true; on: Desk.apps-on; pressed => { Desk.toggle-apps(); } }
                 }
                 if Desk.apps-problem != "": HorizontalLayout {
@@ -146,6 +154,20 @@ export component MixerWindow inherits Window {
                         alignment: start;
                         for app[i] in Desk.apps: AppRow { strip: app; level: Desk.app-levels[i]; }
                     }
+                }
+            }
+        }
+        if Desk.notice != "": Rectangle {
+            background: Theme.trough;
+            HorizontalLayout {
+                padding: 9px;
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 14px;
+                Label { text: Desk.notice; color: Theme.lamp; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                VerticalLayout {
+                    alignment: center;
+                    LampButton { text: "Dismiss"; is-switch: false; pressed => { Desk.dismiss-notice(); } }
                 }
             }
         }

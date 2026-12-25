@@ -5,8 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use quietbus_core::denoise::NeuralModel;
+use quietbus_core::platform::OutputTarget;
+use quietbus_mixer::{Mixer, StripId};
+use quietbus_ui::engine::Engine;
 use quietbus_ui::fake::{FakeNoise, FakePlatform};
-use quietbus_ui::mixer::Mixer;
+use quietbus_ui::strip::Controls;
 use quietbus_ui::DeskWindow;
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{LogicalPosition, PhysicalSize};
@@ -25,9 +28,12 @@ struct Rig {
 fn rig() -> Rig {
     let screen = Screen::install(PhysicalSize::new(980, 740), 1.0);
     let platform = FakePlatform::default();
-    let mixer = Mixer::new(Box::new(platform.clone()), Arc::new(FakeNoise::default()));
-    let desk = DeskWindow::new(mixer).unwrap();
+    let fake = platform.clone();
+    let engine =
+        Engine::start(move || Mixer::new(Box::new(fake), Arc::new(FakeNoise::default()), None));
+    let desk = DeskWindow::new(engine.unwrap()).unwrap();
     desk.show().unwrap();
+    assert!(desk.settle());
     let rig = Rig {
         screen,
         platform,
@@ -59,7 +65,19 @@ impl Rig {
                 .dispatch_event_with_result(event)
                 .unwrap();
         }
+        assert!(self.desk.settle());
         self.draw();
+    }
+
+    /// Runs `read` on the mixer thread and returns what it found.
+    fn ask<T: Send + 'static>(&self, read: impl FnOnce(&mut Mixer) -> T + Send + 'static) -> T {
+        let (sender, answer) = std::sync::mpsc::channel();
+        self.desk.with_mixer(move |mixer| {
+            let _ = sender.send(read(mixer));
+        });
+        let answer = answer.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(self.desk.settle());
+        answer
     }
 
     /// Plays for a while and counts how often the window was drawn.
@@ -67,6 +85,8 @@ impl Rig {
         (0..frames)
             .filter(|_| {
                 (0..5).for_each(|_| self.platform.step());
+                // The mixer thread reads the meters on its own clock.
+                std::thread::sleep(FRAME);
                 self.screen.wait(FRAME);
                 self.draw()
             })
@@ -88,19 +108,19 @@ fn pressing_the_window_changes_the_sound() {
     rig.press(944.0, 68.0);
     // The DeepFilterNet3 line.
     rig.press(100.0, 363.0);
-    rig.desk.with_mixer(|mixer| {
-        let discord = mixer.apps[0].strip.settings();
-        assert!(discord.output_gain_db < -20.0);
-        assert!(mixer.apps[0].strip.is_muted());
-        assert!(!mixer.mic.strip.is_muted());
-        assert_eq!(mixer.mic.noise.model, NeuralModel::DeepFilterNet3);
-    });
+    let state = rig.ask(|mixer| mixer.snapshot());
+    let discord = &state.apps[0].strip.config;
+    assert!(discord.sound.output_gain_db < -20.0);
+    assert!(discord.is_muted());
+    let mic = state.mic.strip.config;
+    assert!(!mic.is_muted());
+    assert_eq!(mic.noise.model, NeuralModel::DeepFilterNet3);
 }
 
 #[test]
 fn the_mic_list_switches_the_input() {
     let rig = rig();
-    rig.desk.with_mixer(|mixer| mixer.set_mic_on(true));
+    rig.ask(|mixer| mixer.set_mic_on(true));
     // Open the list, then press its third line, the built-in microphone.
     rig.press(225.0, 85.0);
     rig.press(225.0, 171.0);
@@ -113,7 +133,7 @@ fn every_input_of_a_large_interface_can_be_chosen() {
     let rig = rig();
     rig.platform.add_input("Studio", 32);
     rig.play(25);
-    rig.desk.with_mixer(|mixer| mixer.set_mic_on(true));
+    rig.ask(|mixer| mixer.set_mic_on(true));
     rig.press(225.0, 85.0);
     let scroll = WindowEvent::PointerScrolled {
         position: LogicalPosition::new(225.0, 200.0),
@@ -135,22 +155,9 @@ fn every_input_of_a_large_interface_can_be_chosen() {
 }
 
 #[test]
-fn the_user_confirms_that_an_app_plays_into_the_cable() {
-    let rig = rig();
-    rig.platform.need_app_cable();
-    rig.platform.add_app_cable("CABLE-B Input");
-    rig.play(25);
-    rig.press(934.0, 27.0);
-    assert!(rig.platform.captured_apps().is_empty());
-    // "Done" on Discord's strip.
-    rig.press(940.0, 100.0);
-    assert_eq!(rig.platform.captured_apps(), ["app.discord"]);
-}
-
-#[test]
 fn a_closed_window_keeps_the_audio_and_draws_nothing() {
     let rig = rig();
-    rig.desk.with_mixer(|mixer| mixer.set_mic_on(true));
+    rig.ask(|mixer| mixer.set_mic_on(true));
     assert!(rig.play(20) > 10, "the meter should move");
 
     let close = WindowEvent::CloseRequested;
@@ -160,14 +167,14 @@ fn a_closed_window_keeps_the_audio_and_draws_nothing() {
     // This pretend window, unlike a real one, still draws what was pending.
     rig.play(2);
     assert_eq!(rig.play(40), 0);
-    rig.desk.with_mixer(|mixer| {
-        assert!(mixer.mic.strip.level().take() > 0.1, "audio must go on");
-    });
+    rig.platform.step();
+    let level = rig.ask(|mixer| mixer.level(&StripId::Mic));
+    assert!(level > 0.1, "audio must go on");
     // Apps that start meanwhile are still noticed.
     rig.platform.set_apps(&["Zoom"]);
     rig.play(25);
-    rig.desk
-        .with_mixer(|mixer| assert!(mixer.apps.last().unwrap().is_present));
+    let apps = rig.ask(|mixer| mixer.snapshot().apps);
+    assert!(apps.iter().any(|app| app.name == "Zoom"));
 
     rig.desk.show().unwrap();
     assert!(rig.play(20) > 10, "the meter should move again");
@@ -176,10 +183,22 @@ fn a_closed_window_keeps_the_audio_and_draws_nothing() {
 #[test]
 fn silence_costs_no_drawing() {
     let rig = rig();
-    rig.desk.with_mixer(|mixer| mixer.set_mic_on(false));
+    rig.ask(|mixer| mixer.set_mic_on(false));
     // Let the CPU figure settle, then count: only its once-a-second update may
     // draw.
     rig.play(20);
     let drawn = rig.play(100);
     assert!(drawn <= 5, "{drawn} frames drawn in five silent seconds");
+}
+
+#[test]
+fn an_output_can_be_picked_for_the_apps() {
+    let rig = rig();
+    let outputs = rig.ask(|mixer| mixer.snapshot().outputs);
+    assert!(!outputs.is_empty());
+    // Open the list in the top row, then press the line after "System output".
+    rig.press(700.0, 27.0);
+    rig.press(700.0, 85.0);
+    let chosen = rig.ask(|mixer| mixer.snapshot().output);
+    assert!(matches!(chosen, OutputTarget::Device { id, .. } if id == outputs[0].id));
 }

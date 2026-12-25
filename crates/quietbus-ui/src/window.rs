@@ -1,8 +1,9 @@
 //! Connects the mixer to the Slint window.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{
@@ -10,18 +11,24 @@ use slint::{
     VecModel,
 };
 
+use quietbus_core::denoise::NeuralModel;
+use quietbus_core::platform::OutputTarget;
+use quietbus_mixer::{Condition, Mixer, Preset, StripConfig};
+
 use crate::cpu::CpuMeter;
+use crate::engine::{Engine, State};
 use crate::generated::{ChoiceView, Desk, KnobView, MixerWindow, Ruler, StripView};
 use crate::meter::{ruler_position, Needle};
-use crate::mixer::{Condition, Mixer};
-use crate::noise::{included_models, Preset, COMPUTE};
-use crate::strip::{Effect, Strip, KNOBS};
+use crate::noise::COMPUTE;
+use crate::strip::{Controls, Effect, KNOBS};
 use crate::view;
 
 /// Meters move this often while the window can be seen, and never otherwise.
 const METER_PERIOD: Duration = Duration::from_millis(50);
 /// How often devices, apps and the numbers at the bottom are looked at.
 const TICK_PERIOD: Duration = Duration::from_secs(1);
+/// Shown when the mixer thread is gone.
+const CRASHED: &str = "The mixer stopped because of a fault. Quit Quietbus and open it again.";
 /// Marks under every fader, in dB.
 const RULER_MARKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 
@@ -38,14 +45,16 @@ struct Lists {
 
 struct Inner {
     window: MixerWindow,
-    mixer: RefCell<Mixer>,
+    engine: RefCell<Engine>,
+    /// The mixer as last heard of, with the user's newest edits on top.
+    state: RefCell<Option<State>>,
     lists: Lists,
     selected: Cell<i32>,
     mic_needle: Cell<Needle>,
-    /// One per app in the mixer, present or not.
-    app_needles: RefCell<Vec<Needle>>,
+    /// By the app's number.
+    app_needles: RefCell<HashMap<usize, Needle>>,
     cpu: RefCell<CpuMeter>,
-    fallbacks_seen: Cell<u32>,
+    noise_failures_seen: Cell<u32>,
     meters: Timer,
     ticks: Timer,
     /// Hidden behind other windows, such as a game. macOS reports changes at
@@ -69,15 +78,21 @@ fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     }
 }
 
-fn strip_mut(mixer: &mut Mixer, key: i32) -> Option<&mut Strip> {
-    match view::app_index(key) {
-        None => Some(&mut mixer.mic.strip),
-        Some(index) => mixer.apps.get_mut(index).map(|app| &mut app.strip),
-    }
-}
-
 fn at<T: Copy>(list: &[T], index: i32) -> Option<T> {
     list.get(usize::try_from(index).ok()?).copied()
+}
+
+/// The output on a line of the picker; the first line follows the system.
+fn output_at(state: &State, row: i32) -> Option<OutputTarget> {
+    let row = usize::try_from(row).ok()?;
+    let Some(index) = row.checked_sub(1) else {
+        return Some(OutputTarget::SystemDefault);
+    };
+    let device = state.snapshot.outputs.get(index)?;
+    Some(OutputTarget::Device {
+        id: device.id.clone(),
+        first_channel: None,
+    })
 }
 
 impl Inner {
@@ -86,97 +101,153 @@ impl Inner {
     }
 
     /// Edits one strip, which also becomes the one to adjust.
-    fn edit(&self, key: i32, change: impl FnOnce(&mut Strip)) {
-        if let Some(strip) = strip_mut(&mut self.mixer.borrow_mut(), key) {
-            change(strip);
-        }
+    fn edit(&self, key: i32, change: impl FnOnce(StripConfig) -> StripConfig) {
         self.selected.set(key);
+        self.configure(key, change);
+    }
+
+    /// Shows an edit at once and sends it to the mixer.
+    fn configure(&self, key: i32, change: impl FnOnce(StripConfig) -> StripConfig) {
+        if let Some(state) = self.state.borrow_mut().as_mut() {
+            let id = view::strip_id(&state.snapshot, key);
+            let config = view::config_mut(&mut state.snapshot, key);
+            if let (Some(id), Some(config)) = (id, config) {
+                let new = change(*config);
+                if new != *config {
+                    *config = new;
+                    // False means that the app has quit, which the next state shows.
+                    self.engine.borrow_mut().change(move |mixer| {
+                        mixer.change_strip(&id, new);
+                        Ok(())
+                    });
+                }
+            }
+        }
         self.refresh();
     }
 
-    fn change(&self, change: impl FnOnce(&mut Mixer)) {
-        change(&mut self.mixer.borrow_mut());
+    /// Asks the mixer for a change that shows once it is done.
+    fn change(&self, change: impl FnOnce(&mut Mixer) -> Result<(), String> + Send + 'static) {
+        self.engine.borrow_mut().change(change);
+    }
+
+    /// Reads from the last known state, or gives the default before the first.
+    fn read<T: Default>(&self, read: impl FnOnce(&State) -> T) -> T {
+        self.state.borrow().as_ref().map(read).unwrap_or_default()
+    }
+
+    /// Takes a new state from the mixer thread. False when there is none.
+    fn pull(&self) -> bool {
+        let Some(state) = self.engine.borrow_mut().news() else {
+            return false;
+        };
+        *self.state.borrow_mut() = Some(state);
         self.refresh();
+        true
     }
 
     /// Writes the whole state to the window. Slint redraws only what differs.
     fn refresh(&self) {
-        let mixer = self.mixer.borrow();
+        let state = self.state.borrow();
+        let Some(state) = state.as_ref() else { return };
+        let snapshot = &state.snapshot;
+        let mic = &snapshot.mic;
         let desk = self.desk();
-        desk.set_mic(view::mic(&mixer));
-        desk.set_mic_on(mixer.is_mic_on());
-        desk.set_mic_advice(view::mic_advice(&mixer).into());
-        let input = mixer.chosen_mic().map(|c| c.label.as_str());
+        desk.set_mic(view::mic(mic));
+        desk.set_mic_on(mic.is_on);
+        desk.set_mic_advice(view::mic_advice(mic).into());
+        let input = mic.input.as_ref().map(|i| i.label.as_str());
         desk.set_mic_input(input.unwrap_or("No microphone").into());
 
-        sync(&self.lists.presets, view::presets(&mixer));
-        sync(&self.lists.models, view::models(&mixer));
-        sync(&self.lists.compute, view::compute(&mixer));
-        let noise = mixer.mic.noise;
-        desk.set_noise_delay(view::noise_delay(&mixer).into());
+        sync(&self.lists.presets, view::presets(state));
+        sync(&self.lists.models, view::models(state));
+        sync(&self.lists.compute, view::compute(state));
+        let noise = mic.strip.config.noise;
+        desk.set_noise_delay(view::noise_delay(state).into());
         desk.set_room_on(noise.room_profile);
         desk.set_room_amount(noise.room_amount);
-        desk.set_model_on(view::model_on(&mixer));
+        desk.set_model_on(noise.model != NeuralModel::None);
         desk.set_model_amount(noise.model_amount);
-        self.show_room(&mixer);
+        let (button, enabled, note) = view::room(mic);
+        desk.set_room_button(button.into());
+        desk.set_room_button_enabled(enabled);
+        desk.set_room_note(note.into());
 
-        desk.set_apps_on(mixer.are_apps_on() && !mixer.is_app_mixing_stopped());
-        desk.set_apps_problem(mixer.apps_problem().unwrap_or_default().into());
-        let apps = view::apps(&mixer);
+        desk.set_apps_on(snapshot.apps_on && snapshot.apps_problem.is_none());
+        desk.set_apps_problem(snapshot.apps_problem.as_deref().unwrap_or_default().into());
+        desk.set_output(view::output(snapshot).into());
+        let apps = view::apps(snapshot);
         if self.lists.app_levels.row_count() != apps.len() {
             self.lists.app_levels.set_vec(vec![0.0; apps.len()]);
         }
         sync(&self.lists.apps, apps);
 
-        let (adjusting, strip) = view::adjusted(&mixer, self.selected.get());
+        let (adjusting, config) = view::adjusted(snapshot, self.selected.get());
         self.selected.set(adjusting.key);
         desk.set_selected(adjusting.key);
         desk.set_adjusting(adjusting);
-        sync(&self.lists.knobs, view::knobs(strip));
+        sync(&self.lists.knobs, view::knobs(config));
+
+        desk.set_delay(view::delay(mic.strip.stats).into());
+        desk.set_app_delay(view::app_delay(snapshot).into());
+        let problem = snapshot.settings_problem.as_ref();
+        let notice = state.refusal.as_ref().or(problem);
+        desk.set_notice(notice.map(String::as_str).unwrap_or_default().into());
     }
 
-    fn show_room(&self, mixer: &Mixer) {
-        let (button, enabled, note) = view::room(mixer);
+    /// The lists behind the two pickers. Rebuilt only when a device came or
+    /// went, so an open list keeps its place.
+    fn list_devices(&self) {
+        let (mics, outputs) = self.read(|state| {
+            let inputs = state.snapshot.mic.inputs.iter();
+            let mics: Vec<String> = inputs.map(|i| i.label.clone()).collect();
+            (mics, view::outputs(&state.snapshot))
+        });
         let desk = self.desk();
-        desk.set_room_button(button.into());
-        desk.set_room_button_enabled(enabled);
-        desk.set_room_note(note.into());
-    }
-
-    fn list_mics(&self) {
-        let mixer = self.mixer.borrow();
-        let labels = mixer.mic_choices().iter().map(|c| c.label.clone());
-        self.desk().set_mic_inputs(view::strings(labels));
+        let differs = |shown: ModelRc<slint::SharedString>, names: &[String]| {
+            !shown.iter().eq(names.iter().map(String::as_str))
+        };
+        if differs(desk.get_mic_inputs(), &mics) {
+            desk.set_mic_inputs(view::strings(mics));
+        }
+        if differs(desk.get_outputs(), &outputs) {
+            desk.set_outputs(view::strings(outputs));
+        }
     }
 
     /// Moves the meters. A meter at rest sets nothing, so nothing is redrawn.
     fn move_meters(&self) {
-        let mixer = self.mixer.borrow();
-        let mic = self.mic_needle.get().moved(mixer.mic.strip.level().take());
+        let levels = self.engine.borrow().levels();
+        let mic = self.mic_needle.get().moved(levels.mic);
         self.mic_needle.set(mic);
         self.desk().set_mic_level(mic.position());
 
         let mut needles = self.app_needles.borrow_mut();
-        needles.resize(mixer.apps.len(), Needle::default());
-        let mut row = 0;
-        for (app, needle) in mixer.apps.iter().zip(needles.iter_mut()) {
-            *needle = needle.moved(app.strip.level().take());
-            if app.is_present {
-                let levels = &self.lists.app_levels;
-                if levels.row_data(row).is_some_and(|l| l != needle.position()) {
-                    levels.set_row_data(row, needle.position());
-                }
-                row += 1;
+        needles.retain(|number, _| levels.apps.iter().any(|(n, _)| n == number));
+        for (number, level) in levels.apps {
+            let needle = needles.entry(number).or_default();
+            *needle = needle.moved(level);
+        }
+        let shown = self.read(|s| s.snapshot.apps.iter().map(|a| a.number).collect::<Vec<_>>());
+        for (row, number) in shown.iter().enumerate() {
+            let position = needles.get(number).copied().unwrap_or_default().position();
+            let rows = &self.lists.app_levels;
+            if rows.row_data(row).is_some_and(|l| l != position) {
+                rows.set_row_data(row, position);
             }
         }
     }
 
-    /// Keeps the audio side up to date. Runs while the window is closed too.
-    fn tick(&self) {
-        let changed = self.mixer.borrow_mut().tick();
-        if changed {
-            self.list_mics();
+    /// What the window does while someone can see it.
+    fn animate(&self) {
+        if self.pull() {
+            self.list_devices();
         }
+        self.move_meters();
+    }
+
+    /// Looks after the slow numbers and whether the window can be seen.
+    fn tick(&self) {
         #[cfg(target_os = "macos")]
         self.covered.set(crate::macos::is_covered());
         #[cfg(windows)]
@@ -186,15 +257,16 @@ impl Inner {
         if !self.meters.running() {
             return;
         }
-        self.refresh();
-        let mixer = self.mixer.borrow();
-        let fallbacks = mixer.noise_fallbacks();
-        let is_late = fallbacks > self.fallbacks_seen.replace(fallbacks);
         let desk = self.desk();
-        desk.set_delay(view::delay(mixer.mic_stats()).into());
-        let apps = mixer.app_stats();
-        desk.set_app_delay(view::app_delay(apps).into());
-        desk.set_dropouts(view::dropouts(mixer.mic_stats(), apps, is_late).into());
+        if !self.engine.borrow().is_alive() {
+            desk.set_notice(CRASHED.into());
+        }
+        let (count, failures) = self.read(|state| {
+            let failures = state.snapshot.mic.strip.noise_failures;
+            (view::dropout_count(&state.snapshot), failures)
+        });
+        let is_late = failures > self.noise_failures_seen.replace(failures);
+        desk.set_dropouts(view::dropouts(count, is_late).into());
         desk.set_cpu(view::cpu(self.cpu.borrow_mut().sample()).into());
     }
 
@@ -203,30 +275,31 @@ impl Inner {
         let window = self.window.window();
         let seen = window.is_visible() && !window.is_minimized() && !self.covered.get();
         if seen && !self.meters.running() {
-            // Forget the peaks that nobody saw.
-            self.move_meters();
+            self.engine.borrow_mut().set_watched(true);
             self.meters.restart();
         } else if !seen && self.meters.running() {
+            self.engine.borrow_mut().set_watched(false);
             self.meters.stop();
         }
     }
 }
 
 impl DeskWindow {
-    /// Builds the window around `mixer`. Shows nothing yet.
+    /// Builds the window for a running mixer. Shows nothing yet.
     ///
     /// # Errors
     /// Fails when Slint cannot create a window.
-    pub fn new(mixer: Mixer) -> Result<Self, PlatformError> {
+    pub fn new(engine: Engine) -> Result<Self, PlatformError> {
         let inner = Rc::new(Inner {
             window: MixerWindow::new()?,
-            mixer: RefCell::new(mixer),
+            engine: RefCell::new(engine),
+            state: RefCell::default(),
             lists: Lists::default(),
             selected: Cell::new(view::MIC_KEY),
             mic_needle: Cell::default(),
             app_needles: RefCell::default(),
             cpu: RefCell::default(),
-            fallbacks_seen: Cell::default(),
+            noise_failures_seen: Cell::default(),
             meters: Timer::default(),
             ticks: Timer::default(),
             covered: Cell::new(false),
@@ -248,8 +321,6 @@ impl DeskWindow {
         window.connect_mic();
         window.connect_window();
         window.start_timers();
-        window.0.list_mics();
-        window.0.refresh();
         Ok(window)
     }
 
@@ -290,9 +361,28 @@ impl DeskWindow {
         Ok(())
     }
 
-    /// Runs `action` with the mixer, then shows the result.
-    pub fn with_mixer(&self, action: impl FnOnce(&mut Mixer)) {
-        self.0.change(action);
+    /// Runs `action` on the mixer thread. The result shows once it is done.
+    pub fn with_mixer(&self, action: impl FnOnce(&mut Mixer) + Send + 'static) {
+        self.0.change(|mixer| {
+            action(mixer);
+            Ok(())
+        });
+    }
+
+    /// Waits until the window shows every change asked for so far. For tests
+    /// and screenshots: it blocks. False when the mixer took over 10 seconds.
+    #[must_use]
+    pub fn settle(&self) -> bool {
+        self.0.change(|_| Ok(()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.0.pull() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.0.list_devices();
+        true
     }
 
     /// True while the meters are being updated.
@@ -319,87 +409,130 @@ impl DeskWindow {
                 });
             }};
         }
-        on!(on_select, |inner, key| inner.edit(key, |_| {}));
+        on!(on_select, |inner, key| inner.edit(key, |c| c));
         on!(on_volume, |inner, key, to| inner
-            .edit(key, |s| s.set_volume(to)));
-        on!(on_mute, |inner, key| inner
-            .edit(key, |s| s.set_muted(!s.is_muted())));
+            .edit(key, |c| c.with_volume(to)));
+        on!(on_mute, |inner, key| inner.edit(key, |c| {
+            let to = !c.is_muted();
+            c.with_mute(to)
+        }));
         on!(on_effect, |inner, key, effect| {
             if let Some(effect) = at(&Effect::ALL, effect) {
-                inner.edit(key, |s| s.set_on(effect, !s.is_on(effect)));
+                inner.edit(key, |c| {
+                    let to = !c.is_on(effect);
+                    c.with(effect, to)
+                });
             }
         });
         on!(on_knob, |inner, number, to| {
             let knob = usize::try_from(number).ok().and_then(|n| KNOBS.get(n));
             if let Some(knob) = knob {
-                inner.edit(inner.selected.get(), |s| s.turn(knob, to));
+                inner.edit(inner.selected.get(), |c| c.turned(knob, to));
             }
         });
-        on!(on_sent_to_cable, |inner, key| {
-            if let Some(index) = view::app_index(key) {
-                inner.change(|m| m.confirm_app_cable(index));
-            }
+        // After a problem, pressing again means try again.
+        on!(on_toggle_apps, |inner| {
+            let to = inner.read(|s| !s.snapshot.apps_on || s.snapshot.apps_problem.is_some());
+            inner.change(move |m| {
+                m.set_apps_on(to);
+                Ok(())
+            });
         });
-        on!(on_toggle_apps, |inner| inner
-            // After a problem, pressing again means try again.
-            .change(|m| m.set_apps_on(
-                m.is_app_mixing_stopped() || !m.are_apps_on()
-            )));
+        on!(on_choose_output, |inner, row| {
+            let target = inner.read(|s| output_at(s, row));
+            inner.change(move |m| {
+                let done = target.is_some_and(|t| m.set_output(t));
+                done.then_some(())
+                    .ok_or("That output cannot be used for apps.".into())
+            });
+        });
+        on!(on_dismiss_notice, |inner| inner.change(|m| {
+            m.dismiss_settings_problem();
+            Ok(())
+        }));
     }
 
     fn connect_mic(&self) {
         let desk = self.0.desk();
         let me = Rc::downgrade(&self.0);
         macro_rules! on {
-            ($connect:ident, |$mixer:ident $(, $arg:ident)*| $body:expr) => {{
+            ($connect:ident, |$inner:ident $(, $arg:ident)*| $body:expr) => {{
                 let me = me.clone();
                 desk.$connect(move |$($arg),*| {
-                    if let Some(inner) = me.upgrade() {
-                        inner.change(|$mixer| $body);
+                    if let Some($inner) = me.upgrade() {
+                        $body;
                     }
                 });
             }};
         }
-        /// Copies the noise settings, edits the copy and hands it over.
+        /// Edits one of the mic's noise settings.
         macro_rules! noise {
-            ($mixer:ident, $field:ident = $value:expr) => {{
-                let mut noise = $mixer.mic.noise;
-                noise.$field = $value;
-                $mixer.set_noise(noise);
-            }};
+            ($inner:ident, $noise:ident => $field:ident = $value:expr) => {
+                $inner.configure(view::MIC_KEY, |mut config| {
+                    let $noise = &mut config.noise;
+                    $noise.$field = $value;
+                    config
+                })
+            };
         }
         // After a problem, pressing again means try again.
-        on!(on_toggle_mic, |m| {
-            let failed = matches!(m.mic_condition(), Condition::Problem(_));
-            m.set_mic_on(failed || !m.is_mic_on());
+        on!(on_toggle_mic, |inner| {
+            let to = inner.read(|s| {
+                let mic = &s.snapshot.mic;
+                !mic.is_on || matches!(mic.strip.condition, Condition::Problem(_))
+            });
+            inner.change(move |m| {
+                m.set_mic_on(to);
+                Ok(())
+            });
         });
-        on!(on_choose_mic, |m, i| if let Ok(i) = usize::try_from(i) {
-            m.choose_mic(i);
-        });
-        on!(on_choose_preset, |m, i| {
-            let applied = at(&Preset::ALL, i).and_then(|p| p.apply(m.mic.noise, m.noise_library()));
-            if let Some(noise) = applied {
-                m.set_noise(noise);
+        on!(on_choose_mic, |inner, row| {
+            let input = inner.read(|s| {
+                s.snapshot
+                    .mic
+                    .inputs
+                    .get(usize::try_from(row).ok()?)
+                    .cloned()
+            });
+            if input.is_some() {
+                inner.change(move |m| {
+                    m.choose_mic(input);
+                    Ok(())
+                });
             }
         });
-        on!(on_choose_model, |m, i| if let Some((model, ..)) =
-            at(&included_models(m.noise_library()), i)
-        {
-            noise!(m, model = model);
+        on!(on_choose_preset, |inner, row| {
+            if let Some(preset) = at(&Preset::ALL, row) {
+                inner.change(move |m| {
+                    let done = m.apply_preset(preset);
+                    done.then_some(())
+                        .ok_or("This build lacks that model.".into())
+                });
+            }
+        });
+        on!(on_choose_model, |inner, row| {
+            if let Some(model) = at(&inner.read(view::offered), row) {
+                noise!(inner, noise => model = model);
+            }
+        });
+        on!(on_choose_compute, |inner, row| {
+            if let Some((target, _)) = at(&COMPUTE, row) {
+                noise!(inner, noise => compute = target);
+            }
         });
         on!(
-            on_choose_compute,
-            |m, i| if let Some((target, _)) = at(&COMPUTE, i) {
-                noise!(m, compute = target);
-            }
+            on_toggle_room,
+            |inner| noise!(inner, noise => room_profile = !noise.room_profile)
         );
-        on!(on_toggle_room, |m| noise!(
-            m,
-            room_profile = !m.mic.noise.room_profile
-        ));
-        on!(on_set_room_amount, |m, to| noise!(m, room_amount = to));
-        on!(on_set_model_amount, |m, to| noise!(m, model_amount = to));
-        on!(on_sample_room, |m| m.noise_library().sample_room());
+        on!(
+            on_set_room_amount,
+            |inner, to| noise!(inner, noise => room_amount = to)
+        );
+        on!(
+            on_set_model_amount,
+            |inner, to| noise!(inner, noise => model_amount = to)
+        );
+        on!(on_sample_room, |inner| inner.change(Mixer::sample_room));
     }
 
     fn connect_window(&self) {
@@ -407,6 +540,7 @@ impl DeskWindow {
         let me = Rc::downgrade(&self.0);
         window.on_close_requested(move || {
             if let Some(inner) = me.upgrade() {
+                inner.engine.borrow_mut().set_watched(false);
                 inner.meters.stop();
             }
             CloseRequestResponse::HideWindow
@@ -428,7 +562,7 @@ impl DeskWindow {
         let meters = &self.0.meters;
         meters.start(TimerMode::Repeated, METER_PERIOD, move || {
             if let Some(inner) = me.upgrade() {
-                inner.move_meters();
+                inner.animate();
             }
         });
         meters.stop();
