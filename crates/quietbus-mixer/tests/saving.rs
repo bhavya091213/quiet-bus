@@ -4,11 +4,12 @@
 mod common;
 
 use std::fs;
+use std::time::{Duration, Instant};
 
-use common::{app_strip, new_folder, saving_mixer, strip_of, Computer};
+use common::{app_strip, new_folder, saving_mixer, strip_of, Computer, Kind};
 use quietbus_core::denoise::{ComputeTarget, NeuralModel};
 use quietbus_core::platform::{DeviceId, OutputTarget};
-use quietbus_mixer::{Condition, Config, Room, Store, StripConfig, StripId};
+use quietbus_mixer::{Condition, Config, Mixer, Room, Store, StripConfig, StripId};
 
 #[test]
 fn a_restart_restores_everything_and_starts_what_was_on() {
@@ -102,6 +103,85 @@ fn a_damaged_file_is_kept_aside_and_the_mixer_starts_fresh() {
     for (name, damaged) in copies {
         assert_eq!(fs::read_to_string(folder.join(name)).unwrap(), damaged);
     }
+}
+
+/// Does `act` with a running mic whose driver then hangs while stopping. Returns
+/// what the next start would load.
+fn saved_despite_a_hanging_stop(act: impl FnOnce(Mixer) + Send + 'static) -> (Config, Computer) {
+    let folder = new_folder();
+    let computer = Computer::new();
+    let (inside, place) = (computer.clone(), folder.clone());
+    std::thread::spawn(move || {
+        let (mut mixer, _) = saving_mixer(&inside, &place);
+        mixer.set_mic_on(true);
+        mixer.set_apps_on(true);
+        mixer.tick();
+        inside.world().mic_never_stops = true;
+        act(mixer);
+    });
+    let start = Instant::now();
+    while !computer.world().is_stuck {
+        assert!(start.elapsed() < Duration::from_secs(10), "nothing hangs");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (Store::in_folder(&folder).load().config, computer)
+}
+
+fn muted_mic() -> StripConfig {
+    let mut config = StripConfig::for_mic();
+    config.sound.mute = 1.0;
+    config
+}
+
+#[test]
+fn a_driver_that_hangs_cannot_undo_mic_off_or_mute() {
+    let (config, _) = saved_despite_a_hanging_stop(|mut mixer| mixer.set_mic_on(false));
+    assert!(!config.mic_on);
+
+    let (config, _) = saved_despite_a_hanging_stop(|mut mixer| {
+        assert!(mixer.change_strip(&StripId::Mic, muted_mic()));
+        mixer.set_mic_on(true);
+    });
+    assert_eq!(config.mic.sound.mute, 1.0);
+
+    // A new model needs a new stream, so the old one has to stop.
+    let (config, _) = saved_despite_a_hanging_stop(|mut mixer| {
+        let mut config = muted_mic();
+        config.noise.model = NeuralModel::DeepFilterNet3;
+        mixer.change_strip(&StripId::Mic, config);
+    });
+    assert_eq!(config.mic.sound.mute, 1.0);
+    assert_eq!(config.mic.noise.model, NeuralModel::DeepFilterNet3);
+}
+
+#[test]
+fn quitting_saves_and_silences_the_mic_before_a_driver_can_hang() {
+    let (config, computer) = saved_despite_a_hanging_stop(|mut mixer| {
+        let mut config = StripConfig::for_mic();
+        config.sound.input_gain_db = 4.0;
+        mixer.change_strip(&StripId::Mic, config);
+        drop(mixer);
+    });
+    assert_eq!(config.mic.sound.input_gain_db, 4.0);
+    assert!(
+        config.mic_on && config.apps_on,
+        "quitting is not turning off"
+    );
+    let is_mic = |kind: &Kind| matches!(kind, Kind::Mic(_));
+    assert_eq!(computer.hear(is_mic, 0.3), 0.0);
+}
+
+#[test]
+fn turning_all_on_waits_for_the_first_tick() {
+    let computer = Computer::new();
+    let noise = std::sync::Arc::new(quietbus_mixer::NoNoiseRemoval);
+    let mut mixer = Mixer::new(Box::new(computer.clone()), noise, None);
+    mixer.turn_all_on_at_first_tick();
+    let shown = mixer.snapshot();
+    assert!(shown.mic.is_on && shown.apps_on);
+    assert!(computer.open().is_empty());
+    mixer.tick();
+    assert_eq!(computer.open().len(), 4);
 }
 
 #[test]

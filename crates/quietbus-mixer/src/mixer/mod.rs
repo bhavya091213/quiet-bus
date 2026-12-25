@@ -114,6 +114,14 @@ impl Mixer {
         mixer
     }
 
+    /// Turns on the mic and app mixing, whatever was saved. Like everything that
+    /// was on, they open with the first [`Mixer::tick`].
+    pub fn turn_all_on_at_first_tick(&mut self) {
+        self.has_unsaved |= !(self.config.mic_on && self.config.apps_on);
+        self.config.mic_on = true;
+        self.config.apps_on = true;
+    }
+
     /// Keeps up with devices, apps, permissions and failed streams, and saves
     /// changed settings. Call it about once a second. Returns true when the
     /// lists of devices or apps changed.
@@ -203,6 +211,16 @@ impl Mixer {
         }
     }
 
+    fn strip_mut(&mut self, id: &StripId) -> Option<&mut Strip> {
+        match id {
+            StripId::Mic => Some(&mut self.mic.strip),
+            StripId::App(id) => {
+                let app = self.apps.iter_mut().find(|a| a.app.id == *id);
+                app.map(|a| &mut a.strip)
+            }
+        }
+    }
+
     /// The settings of a strip, or `None` for an app that never ran.
     #[must_use]
     pub fn strip_config(&self, id: &StripId) -> Option<StripConfig> {
@@ -216,22 +234,23 @@ impl Mixer {
     /// Returns false for an app that never ran.
     pub fn change_strip(&mut self, id: &StripId, config: StripConfig) -> bool {
         let config = config.sanitised(id);
-        let strip = match id {
-            StripId::Mic => Some(&mut self.mic.strip),
-            StripId::App(id) => {
-                let app = self.apps.iter_mut().find(|a| a.app.id == *id);
-                app.map(|a| &mut a.strip)
-            }
-        };
-        let Some(strip) = strip else {
+        let Some(strip) = self.strip_mut(id) else {
             return false;
         };
         if config == *strip.config() {
             return true;
         }
+        let changes_mute = config.sound.mute != strip.config().sound.mute;
         let must_restart = strip.change(config);
         self.remember(id, config);
+        if changes_mute || must_restart {
+            // Now, because a driver can hang and never let the next tick come.
+            self.save();
+        }
         if must_restart {
+            if let Some(strip) = self.strip_mut(id) {
+                strip.runner.stop();
+            }
             self.keep_running(Instant::now());
         }
         true
@@ -269,7 +288,8 @@ impl Mixer {
     }
 
     /// Saves changed settings now. [`Mixer::tick`] does it too, so a moving
-    /// fader writes the file once a second at most.
+    /// fader writes the file once a second at most. What must not be lost, such
+    /// as mute, is saved before any stream is touched.
     pub fn save(&mut self) {
         let Some(store) = self.store.as_ref().filter(|_| self.has_unsaved) else {
             return;
@@ -373,6 +393,7 @@ impl Mixer {
         }
         self.config.output = output;
         self.has_unsaved = true;
+        self.save();
         self.stop_apps();
         self.keep_running(Instant::now());
         true
@@ -404,9 +425,12 @@ impl Mixer {
 
 impl Drop for Mixer {
     fn drop(&mut self) {
+        // A driver can hang while it stops a stream. Then nothing below runs, so
+        // the settings are saved and the mic is silent before that.
+        let _hold = self.mic.strip.line.hold();
+        self.save();
         // App streams play into the bus, so they go first.
         self.stop_apps();
         self.mic.strip.runner.stop();
-        self.save();
     }
 }

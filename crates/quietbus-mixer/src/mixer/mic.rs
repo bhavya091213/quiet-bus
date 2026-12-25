@@ -76,6 +76,8 @@ impl Mixer {
         self.has_unsaved |= self.config.mic_on != on;
         self.config.mic_on = on;
         self.mic.has_asked = false;
+        // Before the driver gets a chance to hang.
+        self.save();
         self.mic.strip.runner.stop();
         self.keep_mic_running(Instant::now());
     }
@@ -89,6 +91,7 @@ impl Mixer {
     pub fn choose_mic(&mut self, input: Option<MicInput>) {
         self.has_unsaved |= self.config.mic_input != input;
         self.config.mic_input = input;
+        self.save();
         // A new choice deserves an attempt, whatever went wrong before.
         self.mic.strip.runner.retry_now(Instant::now());
         self.keep_mic_running(Instant::now());

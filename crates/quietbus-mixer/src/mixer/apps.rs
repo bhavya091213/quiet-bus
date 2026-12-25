@@ -58,6 +58,8 @@ impl Mixer {
     pub fn set_apps_on(&mut self, on: bool) {
         self.has_unsaved |= self.config.apps_on != on;
         self.config.apps_on = on;
+        // Before a driver gets a chance to hang.
+        self.save();
         self.stop_apps();
         self.keep_apps_running(Instant::now());
     }
