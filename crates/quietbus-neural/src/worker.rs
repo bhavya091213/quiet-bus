@@ -7,11 +7,14 @@
 
 mod audio;
 mod engine;
+mod patience;
 #[cfg(test)]
 mod tests;
 
+use std::any::Any;
 use std::fmt;
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -19,15 +22,20 @@ use std::time::Duration;
 use quietbus_core::denoise::{DenoiseFailed, Denoiser};
 use rtrb::RingBuffer;
 
+use crate::frame::SAMPLE_RATE;
 use crate::hop::{HopModel, HOP};
 use crate::status::{DenoiserStatus, Shared};
 use audio::AudioEnd;
 use engine::Engine;
 
-const SAMPLE_RATE: f32 = 48_000.0;
 const POLL: Duration = Duration::from_millis(1);
 /// Hops each queue holds: 160 ms, far more than a healthy worker needs.
 const QUEUE_HOPS: usize = 16;
+
+/// Prepares the worker thread, for example its priority and flush-to-zero. Runs
+/// once on that thread before any model does. What it returns is dropped there
+/// after the models, so it can undo the work. Use `Box::new(())` for nothing.
+pub type WorkerStart = Arc<dyn Fn() -> Box<dyn Any> + Send + Sync>;
 
 /// Names a hop. Sequence numbers keep counting through a reset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,11 +99,13 @@ impl std::error::Error for WorkerError {
 /// A [`Denoiser`] whose model runs on a thread of its own.
 ///
 /// It starts on the accelerator and moves to the CPU for good when that fails,
-/// returns bad audio or keeps missing deadlines. The CPU model then runs on the
-/// same thread, at the same delay.
+/// panics, returns bad audio or misses too many deadlines: 5 in a row, or about
+/// 10 more than 1% of all hops. The CPU model then runs on the same thread, at
+/// the same delay.
 ///
-/// A block longer than one hop needs results of audio it only just brought in,
-/// so it always fails and the caller plays the raw voice.
+/// A block over 960 frames always fails, because it needs results of audio it
+/// only just brought in, and the caller plays the raw voice. Blocks of 482 to
+/// 960 frames fail only when they start late enough in a hop.
 ///
 /// Dropping it waits for the thread, which can take as long as one call into
 /// the model. Never drop it on the audio thread.
@@ -107,10 +117,7 @@ pub struct WorkerDenoiser {
 }
 
 impl WorkerDenoiser {
-    /// Starts the thread.
-    ///
-    /// Every call into `accelerator` must return within a bounded time, even
-    /// when the device hangs. Otherwise the CPU cannot take over.
+    /// Starts the thread as the system sets it up. See [`Self::with_start`].
     ///
     /// # Errors
     /// Fails when the models differ in delay or the thread cannot start.
@@ -118,12 +125,32 @@ impl WorkerDenoiser {
         accelerator: Box<dyn HopModel>,
         cpu: Box<dyn HopModel>,
     ) -> Result<Self, WorkerError> {
-        let (audio, mut engine, shared) = connect(accelerator, cpu)?;
+        Self::with_start(accelerator, cpu, None)
+    }
+
+    /// Starts the thread and runs `start` on it first.
+    ///
+    /// Every call into `accelerator` must return within a bounded time, even
+    /// when the device hangs. Otherwise the CPU cannot take over.
+    ///
+    /// # Errors
+    /// Fails when the models differ in delay or the thread cannot start.
+    pub fn with_start(
+        accelerator: Box<dyn HopModel>,
+        cpu: Box<dyn HopModel>,
+        start: Option<WorkerStart>,
+    ) -> Result<Self, WorkerError> {
+        let (audio, engine, shared) = connect(accelerator, cpu)?;
         let stop = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("quietbus-denoise".into())
             .spawn(move || {
-                while !stop.is_stopping() {
+                // Without the preparation the model may be late, but it runs. The
+                // panic hook has reported why.
+                let _guard = start.map(|start| catch_unwind(AssertUnwindSafe(|| start())));
+                // Dropped before the guard.
+                let mut engine = engine;
+                while !stop.is_stopping() && !engine.has_stopped() {
                     if !engine.step() {
                         thread::sleep(POLL);
                     }
@@ -167,7 +194,8 @@ impl Drop for WorkerDenoiser {
     fn drop(&mut self) {
         self.shared.stop();
         if let Some(thread) = self.thread.take() {
-            // An error means the model panicked, which the panic hook reported.
+            // An error means a panic while the thread cleaned up, which the panic
+            // hook reported.
             let _ = thread.join();
         }
     }

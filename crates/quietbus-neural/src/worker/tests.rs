@@ -2,6 +2,7 @@
 
 mod chain;
 mod rig;
+mod start;
 mod trouble;
 
 use std::time::Instant;

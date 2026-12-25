@@ -15,6 +15,9 @@ pub(super) enum Act {
     Clean,
     Fail,
     Nan,
+    Panic,
+    /// Cleans this hop, but panics when it is next skipped or reset.
+    PanicNext,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +34,7 @@ pub(super) struct Fake {
     line: VecDeque<f32>,
     /// What each hop does. Clean once it has run out.
     script: VecDeque<Act>,
+    panic_next: bool,
     calls: Sender<Call>,
 }
 
@@ -46,6 +50,7 @@ impl Fake {
             delay,
             line: vec![0.0; delay].into(),
             script: script.iter().copied().collect(),
+            panic_next: false,
             calls,
         };
         (Box::new(fake), log)
@@ -54,6 +59,7 @@ impl Fake {
     fn note(&self, call: Call) {
         // Some tests do not keep the log.
         let _ = self.calls.send(call);
+        assert!(!self.panic_next, "a panic on purpose");
     }
 }
 
@@ -66,7 +72,7 @@ impl HopModel for Fake {
         self.note(Call::Process);
         let act = self.script.pop_front().unwrap_or(Act::Clean);
         for (x, y) in input.iter().zip(output.iter_mut()) {
-            let kept = if act == Act::Clean {
+            let kept = if matches!(act, Act::Clean | Act::PanicNext) {
                 x * self.sign
             } else {
                 POISON
@@ -76,6 +82,11 @@ impl HopModel for Fake {
         }
         match act {
             Act::Clean => Ok(()),
+            Act::PanicNext => {
+                self.panic_next = true;
+                Ok(())
+            }
+            Act::Panic => panic!("a panic on purpose"),
             Act::Fail => Err(BackendError { code: -7 }),
             Act::Nan => {
                 output[HOP / 2] = f32::NAN;
