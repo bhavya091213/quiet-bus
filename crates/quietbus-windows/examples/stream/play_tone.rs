@@ -6,14 +6,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use quietbus_core::platform::{
-    AppBus, OutputTarget, Platform, ProcessorFactory, StreamState, MIC_SAMPLE_RATE,
+    AppBus, Direction, OutputTarget, Platform, ProcessorFactory, StreamState, MIC_SAMPLE_RATE,
 };
 
 use crate::args::{Options, TONE_SECONDS};
 use crate::tone::Tone;
 use crate::usage;
 use crate::verdict::Seen;
-use crate::{output_target, print_health, text};
+use crate::{devices, output_target, print_health, text};
 
 /// Silence after the tone, so its end leaves the device before it closes.
 const TAIL_SECONDS: f64 = 0.25;
@@ -24,6 +24,7 @@ const LOOK: Duration = Duration::from_millis(10);
 /// Runs every round, even after a failure, to show how often it fails.
 pub fn play_tone(platform: &dyn Platform, options: &Options) -> Result<(), String> {
     let output = output_target(platform, options)?;
+    println!("output: {}", name(platform, &output)?);
     let mut failed = 0;
     print_usage(options, "before");
     for round in 1..=options.times {
@@ -47,7 +48,20 @@ pub fn play_tone(platform: &dyn Platform, options: &Options) -> Result<(), Strin
         return Err(format!("FAILED: {failed} of {} starts", options.times));
     }
     println!("PASSED: {} of {} starts", options.times, options.times);
+    if !options.silent {
+        println!("This only shows that Windows took the sound. Did you hear the tone?");
+    }
     Ok(())
+}
+
+fn name(platform: &dyn Platform, output: &OutputTarget) -> Result<String, String> {
+    let chosen = devices(platform, Direction::Output)?
+        .into_iter()
+        .find(|device| match output {
+            OutputTarget::Device { id, .. } => device.id == *id,
+            _ => device.is_default,
+        });
+    Ok(chosen.map_or_else(|| "unknown".into(), |device| device.name))
 }
 
 fn print_usage(options: &Options, when: &str) {
