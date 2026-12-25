@@ -10,6 +10,7 @@ use quietbus_core::platform::{
 use crate::chain::SharedRoom;
 use crate::config::{Config, MicInput, StripConfig};
 use crate::noise::{NoiseFactory, Preset};
+use crate::plugins::PluginBoard;
 use crate::runner::{Failure, Runner};
 use crate::snapshot::{AppSnapshot, MicSnapshot, Snapshot};
 use crate::store::Store;
@@ -49,6 +50,8 @@ struct App {
 pub struct Mixer {
     platform: Box<dyn Platform>,
     noise: Arc<dyn NoiseFactory>,
+    /// `None` when the host has no plugins.
+    board: Option<Arc<PluginBoard>>,
     store: Option<Store>,
     config: Config,
     has_unsaved: bool,
@@ -78,10 +81,36 @@ impl Mixer {
         noise: Arc<dyn NoiseFactory>,
         store: Option<Store>,
     ) -> Self {
+        Self::build(platform, noise, store, None)
+    }
+
+    /// [`Mixer::new`] with plugins on every strip. The mixer never touches a
+    /// plugin itself: it plays the chains it finds on the board, and saves the
+    /// lists that are edited there.
+    #[must_use]
+    pub fn with_plugins(
+        platform: Box<dyn Platform>,
+        noise: Arc<dyn NoiseFactory>,
+        store: Option<Store>,
+        board: Arc<PluginBoard>,
+    ) -> Self {
+        Self::build(platform, noise, store, Some(board))
+    }
+
+    fn build(
+        platform: Box<dyn Platform>,
+        noise: Arc<dyn NoiseFactory>,
+        store: Option<Store>,
+        board: Option<Arc<PluginBoard>>,
+    ) -> Self {
         let loaded = store.as_ref().map(Store::load);
         let can_save = loaded.as_ref().is_some_and(|l| l.can_save);
         let (config, load_problem) = loaded.map(|l| (l.config, l.problem)).unwrap_or_default();
+        let mic_plugins = board
+            .as_ref()
+            .map(|board| board.add(StripId::Mic, config.mic_plugins.clone()));
         let mut mixer = Self {
+            board,
             platform,
             noise,
             store: store.filter(|_| can_save),
@@ -93,7 +122,7 @@ impl Mixer {
             devices_problem: None,
             apps_list_problem: None,
             mic: Mic {
-                strip: Strip::new(config.mic),
+                strip: Strip::new(config.mic, mic_plugins),
                 inputs: Vec::new(),
                 default_input: None,
                 cable: None,
@@ -125,6 +154,7 @@ impl Mixer {
         self.collect_ended(now);
         let changed = self.refresh_lists(now);
         self.collect_learned();
+        self.restart_for_plugins();
         self.keep_running(now);
         self.save();
         changed
@@ -137,6 +167,16 @@ impl Mixer {
         }
         if self.bus.collect(APPS_REFUSED, now) {
             self.stop_app_streams();
+        }
+    }
+
+    /// Drops the streams whose plugins have a new delay.
+    fn restart_for_plugins(&mut self) {
+        let apps = self.apps.iter_mut().map(|app| &mut app.strip);
+        for strip in apps.chain([&mut self.mic.strip]) {
+            if strip.plugins.as_ref().is_some_and(|p| p.take_restart()) {
+                strip.runner.restart();
+            }
         }
     }
 
@@ -269,6 +309,7 @@ impl Mixer {
     /// Saves changed settings now. [`Mixer::tick`] does it too, so a moving
     /// fader writes the file once a second at most.
     pub fn save(&mut self) {
+        self.collect_plugin_edits();
         let Some(store) = self.store.as_ref().filter(|_| self.has_unsaved) else {
             return;
         };
@@ -279,6 +320,25 @@ impl Mixer {
             }
             Err(error) => Some(format!("Your settings could not be saved: {error}.")),
         };
+    }
+
+    fn collect_plugin_edits(&mut self) {
+        if let Some(list) = self.mic.strip.plugins.as_ref().and_then(|p| p.take_edit()) {
+            self.config.mic_plugins = list;
+            self.has_unsaved = true;
+        }
+        for app in &self.apps {
+            let Some(list) = app.strip.plugins.as_ref().and_then(|p| p.take_edit()) else {
+                continue;
+            };
+            let id = &app.app.id.0;
+            if list.is_empty() {
+                self.config.app_plugins.remove(id);
+            } else {
+                self.config.app_plugins.insert(id.clone(), list);
+            }
+            self.has_unsaved = true;
+        }
     }
 
     /// Hides the message about settings that could not be loaded.

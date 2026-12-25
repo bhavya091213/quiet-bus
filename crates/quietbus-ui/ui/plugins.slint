@@ -1,0 +1,144 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Label, LampButton } from "controls.slint";
+import { Desk, StripView, PluginView, FoundView } from "desk.slint";
+
+component PluginRow inherits VerticalLayout {
+    in property <PluginView> plugin;
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 5px;
+        LampButton {
+            text: root.plugin.label;
+            hint: root.plugin.name;
+            on: root.plugin.on;
+            pressed => { Desk.bypass-plugin(root.plugin.id); }
+        }
+        Label {
+            text: root.plugin.delay;
+            font-size: Theme.small;
+            color: Theme.chalk-dim;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.plugin.can-retry: LampButton {
+            text: "Try again";
+            hint: "Try " + root.plugin.name + " again";
+            is-switch: false;
+            pressed => { Desk.retry-plugin(root.plugin.id); }
+        }
+        if root.plugin.can-open: LampButton {
+            text: "Open";
+            hint: "Open the window of " + root.plugin.name;
+            is-switch: false;
+            pressed => { Desk.open-plugin(root.plugin.id); }
+        }
+        LampButton {
+            text: "Up";
+            hint: "Move " + root.plugin.name + " up";
+            is-switch: false;
+            enabled: !root.plugin.is-first;
+            pressed => { Desk.raise-plugin(root.plugin.id); }
+        }
+        LampButton {
+            text: "×";
+            hint: "Remove " + root.plugin.name;
+            is-switch: false;
+            pressed => { Desk.remove-plugin(root.plugin.id); }
+        }
+    }
+    if root.plugin.note != "": Label {
+        text: root.plugin.note;
+        font-size: Theme.small;
+        color: root.plugin.is-broken ? Theme.lamp : Theme.chalk-dim;
+        wrap: word-wrap;
+    }
+}
+
+// The plugins of one strip, in the order they play. Empty without plugins.
+export component PluginList inherits VerticalLayout {
+    in property <StripView> strip;
+    spacing: 5px;
+    if root.strip.plugin-problem != "": Label {
+        text: root.strip.plugin-problem;
+        font-size: Theme.small;
+        color: Theme.lamp;
+        wrap: word-wrap;
+    }
+    for plugin in root.strip.plugins: PluginRow { plugin: plugin; }
+}
+
+component FoundText inherits VerticalLayout {
+    in property <FoundView> found;
+    horizontal-stretch: 1;
+    alignment: center;
+    Label { text: root.found.name; font-weight: 600; overflow: elide; }
+    if root.found.note != "": Label {
+        text: root.found.note;
+        font-size: Theme.small;
+        color: Theme.chalk-dim;
+        wrap: word-wrap;
+    }
+}
+
+export component AddPanel inherits Rectangle {
+    background: Theme.trough.with-alpha(0.85);
+    // Keeps clicks away from the desk behind it.
+    TouchArea { clicked => { Desk.adding = false; } }
+    Rectangle {
+        width: 460px;
+        height: 520px;
+        background: Theme.selected;
+        TouchArea { }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            Label { text: "Add a plugin to " + (Desk.selected == 0 ? "your mic" : Desk.adjusting.name); font-size: 21px; font-weight: 600; overflow: elide; }
+            Label {
+                text: "Plugins run inside Quietbus and can use your microphone, so add only those you trust. If one crashes, the sound stops. VST3 effects work; VST2 plugins do not.";
+                font-size: Theme.small;
+                color: Theme.chalk-dim;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Label { text: Desk.scan-note; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                LampButton {
+                    text: "Look again";
+                    is-switch: false;
+                    enabled: !Desk.scanning;
+                    pressed => { Desk.scan-again(); }
+                }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    padding-right: 14px;
+                    for found[i] in Desk.found: HorizontalLayout {
+                        spacing: 10px;
+                        FoundText { found: found; }
+                        VerticalLayout {
+                            alignment: center;
+                            LampButton {
+                                text: "Add";
+                                hint: "Add " + found.name;
+                                is-switch: false;
+                                pressed => { Desk.add-plugin(i); }
+                            }
+                        }
+                    }
+                    if Desk.unusable.length > 0: Label { text: "Cannot be used"; font-size: 17px; font-weight: 600; }
+                    for file in Desk.unusable: FoundText { found: file; }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                LampButton { text: "Close"; is-switch: false; pressed => { Desk.adding = false; } }
+            }
+        }
+    }
+}

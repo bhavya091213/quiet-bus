@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use quietbus_core::denoise::NeuralModel;
 use quietbus_core::platform::OutputTarget;
-use quietbus_mixer::{Mixer, StripId};
+use quietbus_mixer::{Mixer, Store, StripId};
 use quietbus_ui::engine::Engine;
-use quietbus_ui::fake::{FakeNoise, FakePlatform};
+use quietbus_ui::fake::{FakeNoise, FakePlatform, FakePlugins};
 use quietbus_ui::strip::Controls;
-use quietbus_ui::DeskWindow;
-use slint::platform::{PointerEventButton, WindowEvent};
+use quietbus_ui::{DeskWindow, Plugins};
+use slint::platform::WindowEvent;
 use slint::{LogicalPosition, PhysicalSize};
 
 mod headless;
@@ -26,12 +26,20 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_with(None)
+}
+
+fn rig_with(store: Option<Store>) -> Rig {
     let screen = Screen::install(PhysicalSize::new(980, 740), 1.0);
     let platform = FakePlatform::default();
     let fake = platform.clone();
-    let engine =
-        Engine::start(move || Mixer::new(Box::new(fake), Arc::new(FakeNoise::default()), None));
-    let desk = DeskWindow::new(engine.unwrap()).unwrap();
+    let plugins = Plugins::new(Arc::new(FakePlugins), None);
+    let board = plugins.board();
+    let engine = Engine::start(move || {
+        let noise = Arc::new(FakeNoise::default());
+        Mixer::with_plugins(Box::new(fake), noise, store, board)
+    });
+    let desk = DeskWindow::new(engine.unwrap(), plugins).unwrap();
     desk.show().unwrap();
     assert!(desk.settle());
     let rig = Rig {
@@ -53,18 +61,7 @@ impl Rig {
     }
 
     fn press(&self, x: f32, y: f32) {
-        let position = LogicalPosition::new(x, y);
-        let button = PointerEventButton::Left;
-        for event in [
-            WindowEvent::PointerMoved { position },
-            WindowEvent::PointerPressed { position, button },
-            WindowEvent::PointerReleased { position, button },
-        ] {
-            self.desk
-                .window()
-                .dispatch_event_with_result(event)
-                .unwrap();
-        }
+        headless::press(self.desk.window(), x, y);
         assert!(self.desk.settle());
         self.draw();
     }
@@ -201,4 +198,34 @@ fn an_output_can_be_picked_for_the_apps() {
     rig.press(700.0, 85.0);
     let chosen = rig.ask(|mixer| mixer.snapshot().output);
     assert!(matches!(chosen, OutputTarget::Device { id, .. } if id == outputs[0].id));
+}
+
+#[test]
+fn a_plugin_is_added_played_and_saved_before_the_mixer_ends() {
+    let folder = std::env::temp_dir().join(format!("quietbus-window-{}", std::process::id()));
+    let rig = rig_with(Some(Store::in_folder(&folder)));
+    let run = |rounds| {
+        for _ in 0..rounds {
+            rig.platform.step();
+            std::thread::sleep(Duration::from_millis(5));
+            rig.screen.wait(FRAME);
+            rig.draw();
+        }
+    };
+    rig.ask(|mixer| mixer.set_mic_on(true));
+    run(4);
+    // "Add a plugin", then the second plugin in the list.
+    rig.press(920.0, 539.0);
+    run(20);
+    rig.press(665.0, 302.0);
+    run(20);
+    rig.ask(Mixer::tick);
+    let delay = rig.ask(|mixer| mixer.snapshot().mic.strip.plugin_delay_frames);
+    assert_eq!(delay, 960);
+
+    drop(rig);
+    let saved = Store::in_folder(&folder).load().config.mic_plugins;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "Clear Voice Linear Phase EQ");
+    assert!(!saved[0].state.is_empty());
 }

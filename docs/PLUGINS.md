@@ -69,13 +69,37 @@ the plugins after noise removal and before the strip with its limiter.
 
 ## In the Mac app
 
-Quietbus.app holds the scanner in `Contents/Helpers`, but nothing starts it yet.
-Only the scanner may load libraries from other developers
-(`packaging/macos/PluginScan.entitlements`). The app needs the same entitlement
-once it hosts plugins; the README explains the cost. Add it in that change, not
-before.
+Quietbus.app holds the scanner in `Contents/Helpers` and starts it when the user
+presses "Add a plugin". The app and the scanner may both load libraries from
+other developers; `packaging/macos/README.md` explains the cost.
 
-## Plugins on mixer strips: design, not built yet
+## Plugins on mixer strips
+
+| Part | State |
+|---|---|
+| `PluginLibrary`, with `InstalledPlugins` as the real one | Built |
+| Saved lists: `mic_plugins` and `app_plugins` in the settings file | Built |
+| `PluginBoard`, one `StripPlugins` mailbox per strip, `Mixer::with_plugins` | Built |
+| A `LiveChain` before the `ChannelStrip` of every mic and app stream | Built |
+| `PluginDesk` on the main thread, with the crash marker and loop guard | Built |
+| Restarting a strip for a new delay, on the mixer's next tick | Built |
+| `plugin_delay_frames` in `StripSnapshot` | Built |
+| Controls in the window, and `Mixer::with_plugins` in the app | Built |
+| Plugin windows | Built for macOS (`editor.rs` in `quietbus-ui`), not for Windows |
+
+The limiter sits after the plugins, so a loud plugin is held at its ceiling. If
+the user switches the limiter off, nothing holds a plugin back.
+
+Dropping a `LiveChain` takes a short lock. Checked by reading, not by running:
+
+| Backend | Where a processor is dropped |
+|---|---|
+| macOS mic | By the owner of the stream, after the device callback was removed |
+| macOS app | By the owner of the stream, after the audio thread gave up the slot |
+| Windows app | On a control thread: the audio thread hands it back through a queue |
+| Windows mic | **On the playing thread**, after its last block. No sound is left to disturb, but `mic.rs` should lend the source to that thread and drop it after the join |
+
+### The design
 
 `Mixer` runs on its own thread and plugins must stay on the main thread, so the
 work is split. No plugin object ever crosses.
@@ -100,13 +124,26 @@ They share one locked mailbox per strip, which no audio thread touches:
 
 Loop guard, for each plugin's own requests and for each strip's format changes:
 wait until requests stop for half a second, then double the wait after every
-restart. After the sixth, stop following and say so. A calm minute or any change
-by the user to that strip starts afresh.
+restart. After the sixth, stop following and say so. A request after a calm
+minute, or any change by the user to that strip, starts afresh.
 
-A saved entry holds file, class, name, vendor, bypass and state. An entry that
+A saved entry holds file, class, name, vendor, version, bypass and state. An entry that
 cannot be found, loaded, restored or prepared stays in the list with the reason
-and its old state. Before loading a saved plugin the desk writes a marker, so
-one that crashes Quietbus is not loaded again at the next start without asking.
+and its last state until the user retries or removes it.
+
+The crash marker is a small file that names every plugin on trial: from just
+before it is loaded or its window opens until 10 seconds later. A crash leaves the file behind,
+and those plugins are held at every start until the user retries, adds or
+removes them. Two plugins on trial together are both held. A crash after the
+trial blames nobody. Quitting by force during a trial looks like a crash.
+
+The window does this (`plugins.rs` in `quietbus-ui`):
+
+1. Creates the desk on the main thread and calls `tick` with every meter refresh,
+   or once a second while the window is closed.
+2. Gives `open_editor` a native view, and acts on `DeskEvent`.
+3. Drops the desk before the mixer. That saves the plugins' last settings, which
+   are otherwise saved when an editor closes or `capture` is called.
 
 ## When a plugin misbehaves
 

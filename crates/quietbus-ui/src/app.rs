@@ -1,12 +1,14 @@
 //! Starts the program: the window, the tray icon and the event loop.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
-use quietbus_mixer::Mixer;
+use quietbus_mixer::{Mixer, PluginBoard};
 use slint::{PlatformError, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::engine::Engine;
 use crate::generated::Tray;
+use crate::plugins::Plugins;
 use crate::window::DeskWindow;
 
 /// Three faders at different heights, in the menu bar's own ink.
@@ -39,15 +41,18 @@ pub struct StartOptions {
 /// # Errors
 /// Fails when no window can be created.
 pub fn run(
-    make_mixer: impl FnOnce() -> Mixer + Send + 'static,
+    make_mixer: impl FnOnce(Arc<PluginBoard>) -> Mixer + Send + 'static,
+    plugins: Plugins,
     options: StartOptions,
 ) -> Result<(), PlatformError> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .select()?;
-    let engine = Engine::start(make_mixer).map_err(|e| PlatformError::Other(e.to_string()))?;
-    let desk = Rc::new(DeskWindow::new(engine)?);
+    let board = plugins.board();
+    let engine = Engine::start(move || make_mixer(board))
+        .map_err(|e| PlatformError::Other(e.to_string()))?;
+    let desk = Rc::new(DeskWindow::new(engine, plugins)?);
     if options.mixing {
         desk.with_mixer(|mixer| {
             mixer.set_mic_on(true);

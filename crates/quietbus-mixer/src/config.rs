@@ -12,6 +12,7 @@ use quietbus_dsp::StripSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::noise::{sanitised, RoomProfile};
+use crate::plugins::{read_list, read_map, SavedPlugin};
 use crate::strip::StripId;
 
 /// One mic input the user can pick: a device and one of its channels.
@@ -137,6 +138,13 @@ pub struct Config {
     pub apps: BTreeMap<String, StripConfig>,
     /// The learned rooms, one for each input that was sampled.
     pub rooms: Vec<RoomSample>,
+    /// The mic's plugins, in the order they run. They are not in
+    /// [`StripConfig`], which is copied with every move of a fader.
+    #[serde(deserialize_with = "read_list")]
+    pub mic_plugins: Vec<SavedPlugin>,
+    /// The plugins of every app that has some.
+    #[serde(deserialize_with = "read_map")]
+    pub app_plugins: BTreeMap<String, Vec<SavedPlugin>>,
 }
 
 impl Default for Config {
@@ -150,6 +158,8 @@ impl Default for Config {
             output: OutputTarget::SystemDefault,
             apps: BTreeMap::new(),
             rooms: Vec::new(),
+            mic_plugins: Vec::new(),
+            app_plugins: BTreeMap::new(),
         }
     }
 }

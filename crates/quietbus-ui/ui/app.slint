@@ -1,10 +1,11 @@
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { Theme, Ruler } from "theme.slint";
 import { Label, LampButton, Tape, Knob, Picker } from "controls.slint";
-import { Desk, StripView, KnobView, ChoiceView } from "desk.slint";
+import { Desk, StripView, KnobView, ChoiceView, PluginView, FoundView } from "desk.slint";
 import { MicColumn, AppRow } from "strips.slint";
+import { AddPanel } from "plugins.slint";
 
-export { Desk, Ruler, StripView, KnobView, ChoiceView }
+export { Desk, Ruler, StripView, KnobView, ChoiceView, PluginView, FoundView }
 
 component KnobColumn inherits VerticalLayout {
     in property <int> first;
@@ -63,12 +64,18 @@ component AdjustPanel inherits Rectangle {
         alignment: start;
         HorizontalLayout {
             spacing: 9px;
-            alignment: start;
             Label { text: "Adjusting"; vertical-alignment: center; font-size: 17px; font-weight: 600; }
             Rectangle {
                 background: Theme.tape;
                 width: name.preferred-width + 18px;
                 name := Label { text: Desk.adjusting.name; color: Theme.ink; font-weight: 600; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            LampButton {
+                text: "Add a plugin";
+                hint: "Add a plugin to " + Desk.adjusting.name;
+                is-switch: false;
+                pressed => { Desk.open-adding(); }
             }
         }
         HorizontalLayout {
@@ -149,8 +156,8 @@ export component MixerWindow inherits Window {
                 ScrollView {
                     vertical-stretch: 1;
                     content-width: self.visible-width;
-                    content-height: Desk.apps.length * 78px;
-                    VerticalLayout {
+                    content-height: strips.preferred-height;
+                    strips := VerticalLayout {
                         alignment: start;
                         for app[i] in Desk.apps: AppRow { strip: app; level: Desk.app-levels[i]; }
                     }
@@ -195,6 +202,7 @@ export component MixerWindow inherits Window {
             }
         }
     }
+    if Desk.adding: AddPanel { }
     if Desk.about-open: AboutPanel { }
 }
 

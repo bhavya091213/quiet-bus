@@ -110,6 +110,13 @@ impl<S: ActiveStream + ?Sized> Runner<S> {
         *self = Self::default();
     }
 
+    /// Drops the stream so that it is opened again at once. Earlier failures
+    /// still count, and a strip that waits after one keeps waiting.
+    pub(crate) fn restart(&mut self) {
+        self.stream = None;
+        self.opened_at = None;
+    }
+
     /// Drops a stream that ended and keeps the reason. True when one did.
     pub(crate) fn collect(&mut self, refused: &str, now: Instant) -> bool {
         match self.stream().map(ActiveStream::state) {
@@ -142,5 +149,41 @@ impl<S: ActiveStream + ?Sized> Runner<S> {
             Some(StreamState::NoSignal) => Condition::Problem(silent.into()),
             Some(StreamState::Ended(error)) => Condition::Problem(explain(&error, refused)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quietbus_core::platform::StreamStats;
+
+    struct Fine;
+
+    impl ActiveStream for Fine {
+        fn state(&self) -> StreamState {
+            StreamState::Running
+        }
+        fn stats(&self) -> StreamStats {
+            StreamStats::default()
+        }
+    }
+
+    #[test]
+    fn a_restart_opens_at_once_but_does_not_forgive() {
+        let start = Instant::now();
+        let failure = || Failure {
+            text: "no".into(),
+            passes_with_time: true,
+        };
+        let mut runner = Runner::<Fine>::default();
+        runner.failed(failure(), start);
+        runner.restart();
+        assert!(!runner.is_due(start), "it still waits after a failure");
+        runner.opened(Box::new(Fine), start);
+        runner.restart();
+        assert!(runner.stream().is_none() && runner.is_due(start));
+        runner.failed(failure(), start);
+        assert!(!runner.is_due(start + FIRST_RETRY));
+        assert!(runner.is_due(start + FIRST_RETRY * 2));
     }
 }

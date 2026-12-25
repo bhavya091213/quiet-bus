@@ -48,13 +48,26 @@ because they need a paid Apple account.
 - The app carries only Quietbus's own licence. The notices of the Rust libraries
   it contains must be added before a release.
 
+## Plugins and library validation
+
+Normally the hardened runtime loads only code signed by Apple or by us. VST3
+plugins come from other developers, so the app switches that check off with
+`com.apple.security.cs.disable-library-validation`.
+
+- **Gain:** plugins run inside the app, which adds no delay beyond their own.
+- **Cost:** a plugin has every permission of Quietbus, including the microphone.
+  macOS also no longer stops other foreign libraries from loading into the app.
+- **What limits it:** Quietbus loads only plugins the user added. The window says
+  so before the first one, and a separate program checks each file first. That
+  check finds crashes, not harmful code.
+
 ## Files
 
 | File | Job |
 |---|---|
 | `Info.plist` | Bundle identifier, minimum macOS and the permission messages |
-| `Quietbus.entitlements` | Lets the hardened runtime use the microphone |
-| `PluginScan.entitlements` | Lets only the plugin scanner load libraries from other developers |
+| `Quietbus.entitlements` | Lets the app use the microphone and load plugins from other developers |
+| `PluginScan.entitlements` | Lets the plugin scanner load libraries from other developers. It gets no microphone |
 | `verify-app.sh` | Checks a finished app without running it |
 | `notarise.sh` | Sends the app to Apple; `build-app.sh` calls it |
 | `test-notary-settings.sh` | Checks that incomplete notary settings stop the build |

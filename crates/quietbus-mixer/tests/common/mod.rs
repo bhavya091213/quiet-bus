@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)] // The clippy.toml switch misses test helpers.
 
 mod noise;
+pub mod plugins;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

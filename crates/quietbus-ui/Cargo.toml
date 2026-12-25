@@ -26,13 +26,15 @@ quietbus-noise = { workspace = true, optional = true }
 quietbus-core.workspace = true
 quietbus-dsp.workspace = true
 quietbus-mixer.workspace = true
+quietbus-plugins = { path = "../quietbus-plugins" }
 cpu-time = "1"
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "system-tray", "unstable-winit-030"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 quietbus-macos = { workspace = true, optional = true }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColorSpace", "NSResponder", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColorSpace", "NSGraphics", "NSPanel", "NSResponder", "NSView", "NSWindow"] }
 
 [target.'cfg(windows)'.dependencies]
 quietbus-windows = { workspace = true, optional = true }

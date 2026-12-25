@@ -7,9 +7,11 @@ use quietbus_core::mic_chain::MicChain;
 use quietbus_core::platform::{PlatformError, ProcessorFactory, StreamFormat};
 use quietbus_core::processor::BlockProcessor;
 use quietbus_dsp::{ChannelStrip, SharedSettings, StripSettings};
+use quietbus_plugins::LiveChain;
 
 use crate::meter::{Level, Metered};
 use crate::noise::{NoiseAmounts, NoiseFactory, NoiseRequest, RoomProfile};
+use crate::plugins::StripPlugins;
 use crate::strip::{NoiseHealth, Strip, StripId};
 
 const SCRATCH_FRAMES: usize = 1_024;
@@ -28,6 +30,7 @@ pub(crate) struct Recipe {
     amounts: Arc<NoiseAmounts>,
     level: Arc<Level>,
     health: NoiseHealth,
+    plugins: Option<StripPlugins>,
 }
 
 impl Recipe {
@@ -50,6 +53,7 @@ impl Recipe {
             amounts: Arc::clone(&strip.amounts),
             level: Arc::clone(&strip.level),
             health: strip.health.clone(),
+            plugins: strip.plugins.clone(),
         }
     }
 
@@ -68,6 +72,10 @@ impl Recipe {
         let (denoiser, problem) = split(self.denoiser(format, 0));
         let chain = MicChain::new(format.sample_rate, Arc::clone(&self.shared), denoiser)
             .map_err(os_error)?;
+        let chain = match self.live_chain(format)? {
+            Some(plugins) => chain.with_insert(Box::new(plugins)),
+            None => chain,
+        };
         self.health.report(problem, vec![chain.failure_counter()]);
         Ok(self.metered(chain, format))
     }
@@ -76,6 +84,10 @@ impl Recipe {
         let channels = usize::from(format.channels);
         let strip = ChannelStrip::new(format.sample_rate, channels, Arc::clone(&self.shared))
             .map_err(os_error)?;
+        let strip = PluggedStrip {
+            plugins: self.live_chain(format)?,
+            strip,
+        };
         // One channel with noise removal and one without would sound broken.
         let denoisers: Result<Option<Vec<_>>, String> =
             (0..channels).map(|c| self.denoiser(format, c)).collect();
@@ -91,6 +103,13 @@ impl Recipe {
         let counters = chains.iter().map(MicChain::failure_counter).collect();
         self.health.report(problem, counters);
         Ok(self.metered(CleanedApp::new(chains, strip), format))
+    }
+
+    /// The strip's plugins, or `None` when the host has none at all.
+    fn live_chain(&self, format: StreamFormat) -> Result<Option<LiveChain>, PlatformError> {
+        let plugins = self.plugins.as_ref();
+        let live = plugins.map(|plugins| plugins.start(format));
+        live.transpose().map_err(os_error)
     }
 
     fn metered<P: BlockProcessor + 'static>(
@@ -176,16 +195,37 @@ fn only_denoise(sample_rate: f32, denoiser: Box<dyn Denoiser>) -> Result<MicChai
     MicChain::new(sample_rate, shared, Some(denoiser)).map_err(os_error)
 }
 
+/// The end of an app's path. The strip holds the limiter, so it comes last and
+/// a plugin cannot get past it.
+struct PluggedStrip {
+    plugins: Option<LiveChain>,
+    strip: ChannelStrip,
+}
+
+impl BlockProcessor for PluggedStrip {
+    fn process(&mut self, interleaved: &mut [f32]) {
+        if let Some(plugins) = &mut self.plugins {
+            plugins.process(interleaved);
+        }
+        self.strip.process(interleaved);
+    }
+
+    fn latency_frames(&self) -> usize {
+        let plugins = self.plugins.as_ref().map_or(0, LiveChain::latency_frames);
+        plugins + self.strip.latency_frames()
+    }
+}
+
 /// Removes noise from each channel on its own, then runs the strip on all.
 struct CleanedApp {
     chains: Vec<MicChain>,
-    strip: ChannelStrip,
+    strip: PluggedStrip,
     mono: Vec<f32>,
 }
 
 impl CleanedApp {
     /// `chains` holds one chain for every channel, never none.
-    fn new(chains: Vec<MicChain>, strip: ChannelStrip) -> Self {
+    fn new(chains: Vec<MicChain>, strip: PluggedStrip) -> Self {
         Self {
             chains,
             strip,
