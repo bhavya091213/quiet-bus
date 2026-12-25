@@ -24,6 +24,17 @@ fn a_short_stall_costs_the_late_hops_and_the_one_after() {
 }
 
 #[test]
+fn a_good_hop_does_not_take_back_the_warning() {
+    let mut rig = Rig::new(&[]);
+    rig.run(10);
+    rig.shared.set_too_slow(true);
+    // The worker is busy, but a result was already waiting.
+    assert!(rig.play(HOP));
+    rig.work();
+    assert_eq!(rig.status.fallback(), Some(Fallback::TooSlow));
+}
+
+#[test]
 fn a_result_that_comes_too_late_is_thrown_away() {
     let mut rig = Rig::new(&[]);
     rig.run(10);

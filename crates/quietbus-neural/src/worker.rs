@@ -17,7 +17,7 @@ use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use quietbus_core::denoise::{DenoiseFailed, Denoiser};
 use rtrb::RingBuffer;
@@ -29,6 +29,9 @@ use audio::AudioEnd;
 use engine::Engine;
 
 const POLL: Duration = Duration::from_millis(1);
+/// How long a drop waits for a model that does not return. A healthy one needs a
+/// few milliseconds, and freeing a GPU can take half a second more.
+const STOP_PATIENCE: Duration = Duration::from_secs(2);
 /// Hops each queue holds: 160 ms, far more than a healthy worker needs.
 const QUEUE_HOPS: usize = 16;
 
@@ -107,8 +110,8 @@ impl std::error::Error for WorkerError {
 /// only just brought in, and the caller plays the raw voice. Blocks of 482 to
 /// 960 frames fail only when they start late enough in a hop.
 ///
-/// Dropping it waits for the thread, which can take as long as one call into
-/// the model. Never drop it on the audio thread.
+/// Dropping it waits for the thread, for up to 2 seconds if a call into the model
+/// hangs. The thread is then left behind. Never drop it on the audio thread.
 pub struct WorkerDenoiser {
     audio: AudioEnd,
     status: DenoiserStatus,
@@ -194,6 +197,13 @@ impl Drop for WorkerDenoiser {
     fn drop(&mut self) {
         self.shared.stop();
         if let Some(thread) = self.thread.take() {
+            let started = Instant::now();
+            while !thread.is_finished() {
+                if started.elapsed() >= STOP_PATIENCE {
+                    return;
+                }
+                thread::sleep(POLL);
+            }
             // An error means a panic while the thread cleaned up, which the panic
             // hook reported.
             let _ = thread.join();
