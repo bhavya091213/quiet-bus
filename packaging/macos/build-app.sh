@@ -8,6 +8,8 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
+# Opens plugin files in a process of its own.
+readonly scanner="quietbus-plugin-scan"
 identity="${QUIETBUS_SIGN_IDENTITY:--}"
 notarise=no
 if notary_requested; then
@@ -31,6 +33,8 @@ build_binary() {
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home"
   cargo build --manifest-path "$repo/Cargo.toml" --target-dir "$target_dir" \
     --locked --release --target "$rust_target" -p "$binary" --bin "$binary"
+  cargo build --manifest-path "$repo/Cargo.toml" --target-dir "$target_dir" \
+    --locked --release --target "$rust_target" -p quietbus-plugins --bin "$scanner"
 }
 
 assemble() {
@@ -39,8 +43,9 @@ assemble() {
   # Apple allows only numbers here, so 0.2.0-beta.1 becomes 0.2.0.
   local number="${version%%[-+]*}"
 
-  mkdir -p "$contents/MacOS" "$contents/Resources"
+  mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources"
   cp "$target_dir/$rust_target/release/$binary" "$contents/MacOS/$binary"
+  cp "$target_dir/$rust_target/release/$scanner" "$contents/Helpers/$scanner"
   cp "$here/icon/Quietbus.icns" "$repo/LICENSE" "$contents/Resources/"
   cp "$here/Info.plist" "$contents/Info.plist"
   plutil -replace CFBundleExecutable -string "$binary" "$contents/Info.plist"
@@ -48,8 +53,9 @@ assemble() {
   plutil -replace CFBundleVersion -string "$number" "$contents/Info.plist"
 }
 
+# Signs $1 with the entitlements in $2.
 sign() {
-  local options=(--force --options runtime --entitlements "$here/Quietbus.entitlements")
+  local options=(--force --options runtime --entitlements "$2")
   if [[ "$identity" != "-" ]]; then
     options+=(--timestamp)
   fi
@@ -61,7 +67,9 @@ echo "Building Quietbus.app $version from $binary"
 build_binary
 staged="$(new_work_dir app)/Quietbus.app"
 assemble "$staged" "$version"
-sign "$staged"
+# Inside out: the app's signature covers the scanner's.
+sign "$staged/Contents/Helpers/$scanner" "$here/PluginScan.entitlements"
+sign "$staged" "$here/Quietbus.entitlements"
 "$here/verify-app.sh" "$staged"
 if [[ "$notarise" == yes ]]; then
   "$here/notarise.sh" "$staged"

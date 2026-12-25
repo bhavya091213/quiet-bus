@@ -33,14 +33,14 @@ impl NoiseFactory for FakeNoise {
     fn latency_frames(&self, model: NeuralModel) -> Option<usize> {
         match model {
             NeuralModel::None => Some(0),
-            NeuralModel::RnNoise => Some(960),
-            NeuralModel::DeepFilterNet3 | NeuralModel::DpdfNet2 => Some(1_920),
+            NeuralModel::RnNoise => Some(1_330),
+            NeuralModel::DeepFilterNet3 => Some(2_290),
             _ => None,
         }
     }
 
     fn has_accelerator(&self) -> bool {
-        true
+        false
     }
 
     fn build(&self, request: NoiseRequest) -> Result<Option<Box<dyn Denoiser>>, String> {

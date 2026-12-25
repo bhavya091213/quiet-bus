@@ -67,6 +67,14 @@ stream leaves its newest chain for the next one (`reclaim`), so a restart for
 another reason needs no new preparation. On a mic, `MicChain::with_insert` puts
 the plugins after noise removal and before the strip with its limiter.
 
+## In the Mac app
+
+Quietbus.app holds the scanner in `Contents/Helpers`, but nothing starts it yet.
+Only the scanner may load libraries from other developers
+(`packaging/macos/PluginScan.entitlements`). The app needs the same entitlement
+once it hosts plugins; the README explains the cost. Add it in that change, not
+before.
+
 ## Plugins on mixer strips: design, not built yet
 
 `Mixer` runs on its own thread and plugins must stay on the main thread, so the

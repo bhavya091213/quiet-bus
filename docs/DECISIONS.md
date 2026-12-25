@@ -75,6 +75,18 @@ a changed floating-point setting, even through inline assembly. We accept that,
 because these threads run only audio code and nothing there depends on numbers
 that small. Never turn it on in a thread that does other work.
 
+## The program
+
+- `quietbus-ui` is the program in Quietbus.app. The mixer runs on its own thread,
+  so a slow driver cannot freeze the window. The window draws copies of its state.
+- A first run starts nothing. Later runs continue as they were left.
+- The window offers noise removal for the mic only. `quietbus-mixer` can already
+  do it for every strip.
+- On Windows the window no longer tells the user which cable an app must play
+  into, because `quietbus-mixer` does not report it. **Open:** add it back.
+- The lowest Rust version is 1.96. Slint and two locked crates need it. tract stays
+  at 0.22, because 0.21 pins a version of `half` that Slint cannot use.
+
 ## Virtual mic
 
 - **macOS:** our own small driver built on [libASPL](https://github.com/gavv/libASPL)

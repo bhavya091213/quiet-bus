@@ -287,7 +287,7 @@ mod tests {
         let mixer = mixer();
         let state = State::new(mixer.snapshot(), NoiseMenu::of(mixer.noise()));
         let models = models(&state);
-        assert_eq!(models[1].detail, "+20 ms");
+        assert_eq!(models[1].detail, "+28 ms");
         assert!(models.iter().all(|m| m.label != "DPDFNet-8"));
         assert_eq!(models.len(), offered(&state).len());
     }

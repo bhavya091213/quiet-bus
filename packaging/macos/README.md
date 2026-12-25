@@ -54,6 +54,7 @@ because they need a paid Apple account.
 |---|---|
 | `Info.plist` | Bundle identifier, minimum macOS and the permission messages |
 | `Quietbus.entitlements` | Lets the hardened runtime use the microphone |
+| `PluginScan.entitlements` | Lets only the plugin scanner load libraries from other developers |
 | `verify-app.sh` | Checks a finished app without running it |
 | `notarise.sh` | Sends the app to Apple; `build-app.sh` calls it |
 | `test-notary-settings.sh` | Checks that incomplete notary settings stop the build |
