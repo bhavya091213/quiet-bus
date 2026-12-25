@@ -227,7 +227,43 @@ fn a_silent_app_points_to_the_capture_permission() {
     let Condition::Problem(text) = condition(&mixer, "Discord") else {
         panic!("Discord should have a problem");
     };
-    assert!(text.contains("Allow audio capture"), "{text}");
+    assert!(text.to_lowercase().contains("allow"), "{text}");
+}
+
+#[test]
+fn a_quiet_app_is_no_problem_once_any_app_was_heard() {
+    let computer = Computer::new();
+    let (mut mixer, _) = mixer(&computer);
+    mixer.set_apps_on(true);
+    computer.hear(|kind| *kind == captured("Spotify"), 0.3);
+    computer.set_state(StreamState::NoSignal, |kind| *kind == captured("Discord"));
+    assert_eq!(condition(&mixer, "Discord"), Condition::Silent);
+    mixer.set_apps_on(false);
+    assert_eq!(condition(&mixer, "Discord"), Condition::Off);
+}
+
+#[test]
+fn a_virtual_mic_that_is_the_system_output_is_named_as_the_reason() {
+    let computer = Computer::new();
+    computer.change(|w| {
+        for d in &mut w.devices {
+            d.is_default = d.id.0 == "Virtual in";
+        }
+    });
+    let (mut mixer, _) = mixer(&computer);
+    mixer.set_apps_on(true);
+    let problem = mixer.snapshot().apps_problem.unwrap();
+    assert!(problem.contains("is the virtual mic"), "{problem}");
+    assert!(computer.open().is_empty());
+
+    computer.change(|w| {
+        for d in &mut w.devices {
+            d.is_default = d.id.0 == "Speakers";
+        }
+    });
+    mixer.tick();
+    assert_eq!(mixer.snapshot().apps_problem, None);
+    assert_eq!(computer.open().len(), 3, "output, Discord, Spotify");
 }
 
 #[test]

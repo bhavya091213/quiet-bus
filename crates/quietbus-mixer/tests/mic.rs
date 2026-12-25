@@ -145,6 +145,25 @@ fn a_refused_mic_starts_by_itself_once_allowed() {
 }
 
 #[test]
+fn permission_is_not_asked_for_without_a_virtual_mic() {
+    let computer = Computer::new();
+    let cable = computer.world().cable.clone();
+    computer.change(|w| {
+        w.permission = MicPermission::NotDetermined;
+        w.cable = None;
+    });
+    let (mut mixer, _) = mixer(&computer);
+    mixer.set_mic_on(true);
+    mixer.tick();
+    assert!(mic_problem(&mixer).contains("The Quietbus mic is not installed. Install"));
+    assert_eq!(computer.world().times_asked, 0);
+
+    computer.change(|w| w.cable = cable);
+    mixer.tick();
+    assert_eq!(computer.world().times_asked, 1);
+}
+
+#[test]
 fn permission_is_asked_once_and_waited_for() {
     let computer = Computer::new();
     computer.world().permission = MicPermission::NotDetermined;
@@ -187,7 +206,7 @@ fn a_start_that_can_never_work_waits_for_a_change() {
     computer.change(|w| w.cable = None);
     let (mut mixer, _) = mixer(&computer);
     mixer.set_mic_on(true);
-    assert!(mic_problem(&mixer).starts_with("No virtual mic found."));
+    assert!(mic_problem(&mixer).starts_with("The Quietbus mic is not installed."));
     assert_eq!(computer.mic_attempts(), 0);
 }
 

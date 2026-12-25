@@ -58,6 +58,13 @@ impl<P: BlockProcessor> BlockProcessor for Metered<P> {
     }
 }
 
+impl<P> Drop for Metered<P> {
+    fn drop(&mut self) {
+        // Nobody else lets the needle fall once the stream is gone.
+        self.level.set(0.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,10 +13,10 @@ use slint::{
 
 use quietbus_core::denoise::NeuralModel;
 use quietbus_core::platform::OutputTarget;
-use quietbus_mixer::{MicInput, Mixer, Preset, StripConfig};
+use quietbus_mixer::{MicInput, Mixer, Preset, StripConfig, StripLine};
 
 use crate::cpu::CpuMeter;
-use crate::engine::{Engine, State};
+use crate::engine::{Engine, Levels, State};
 use crate::generated::{ChoiceView, Desk, KnobView, MixerWindow, Ruler, StripView};
 use crate::meter::{ruler_position, Needle};
 use crate::noise::COMPUTE;
@@ -29,12 +29,13 @@ const METER_PERIOD: Duration = Duration::from_millis(50);
 const TICK_PERIOD: Duration = Duration::from_secs(1);
 /// Shown when the mixer thread is gone.
 const CRASHED: &str = "The mixer stopped because of a fault. Quit Quietbus and open it again.";
+/// While changes wait longer than this, levels come straight from the strips.
+const BUSY: Duration = Duration::from_millis(200);
 /// Shown when a press waits this long for the mixer.
 const PATIENCE: Duration = Duration::from_secs(1);
-const STUCK: &str = "Still working: an audio device is slow to answer. Your last changes, \
-                     including Mute, have not taken effect yet.";
-const SLOW_START: &str = "An audio device is slow to answer. If your mic was on last time, \
-                          calls may already hear you.";
+const STUCK: &str = "Still working: an audio device is slow to answer. Mute and turning off \
+                     your mic work at once, other changes have to wait.";
+const SLOW_START: &str = "An audio device is slow to answer. Your mic is not being sent yet.";
 /// Marks under every fader, in dB.
 const RULER_MARKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 
@@ -132,13 +133,15 @@ impl Inner {
             if let (Some(id), Some(config)) = (id, config) {
                 let new = change(*config);
                 if new != *config {
-                    if new.is_muted() && !config.is_muted() {
-                        self.pending.borrow_mut().mutes.push(key);
-                    }
+                    let must_hush = new.is_muted() && !config.is_muted();
                     *config = new;
+                    // Silent from now on, however long the mixer is busy.
+                    let line = view::line(&state.snapshot, key);
+                    let hold = line.filter(|_| must_hush).map(StripLine::hold);
                     // False means that the app has quit, which the next state shows.
                     self.engine.borrow_mut().change(move |mixer| {
                         mixer.change_strip(&id, new);
+                        drop(hold);
                         Ok(())
                     });
                 }
@@ -164,8 +167,11 @@ impl Inner {
     /// Turns the mic on or off, which shows as pending until it is done.
     fn turn_mic(&self, on: bool) {
         self.pending.borrow_mut().mic = Some(on);
+        // Off is silent from now on, however long the mixer is busy.
+        let hold = self.read(|s| (!on).then(|| s.snapshot.mic.strip.line.hold()));
         self.change(move |m| {
             m.set_mic_on(on);
+            drop(hold);
             Ok(())
         });
         self.refresh();
@@ -245,7 +251,7 @@ impl Inner {
         let pending = &*self.pending.borrow();
         let problem = view::mic_problem(mic, pending);
         let switch = view::switch(mic.is_on, !problem.is_empty(), pending.mic);
-        desk.set_mic(view::mic(mic, pending));
+        desk.set_mic(view::mic(mic));
         desk.set_mic_on(switch.is_lit);
         desk.set_mic_armed(switch.is_armed);
         desk.set_mic_stopping(pending.mic == Some(false));
@@ -274,13 +280,13 @@ impl Inner {
         desk.set_apps_can_retry(snapshot.apps_on && has_problem && pending.apps.is_none());
         desk.set_apps_problem(snapshot.apps_problem.as_deref().unwrap_or_default().into());
         desk.set_output(view::output(snapshot).into());
-        let apps = view::apps(snapshot, pending);
+        let apps = view::apps(snapshot);
         if self.lists.app_levels.row_count() != apps.len() {
             self.lists.app_levels.set_vec(vec![0.0; apps.len()]);
         }
         sync(&self.lists.apps, apps);
 
-        let (adjusting, config) = view::adjusted(snapshot, self.selected.get(), pending);
+        let (adjusting, config) = view::adjusted(snapshot, self.selected.get());
         self.selected.set(adjusting.key);
         desk.set_selected(adjusting.key);
         desk.set_adjusting(adjusting);
@@ -310,7 +316,12 @@ impl Inner {
 
     /// Moves the meters. A meter at rest sets nothing, so nothing is redrawn.
     fn move_meters(&self) {
-        let levels = self.engine.borrow().levels();
+        let is_busy = self.engine.borrow_mut().waited() > BUSY;
+        let direct = self.read(|s| is_busy.then(|| view::levels(&s.snapshot)));
+        let levels: Levels = match direct.flatten() {
+            Some(levels) => levels,
+            None => self.engine.borrow().levels(),
+        };
         let mic = self.mic_needle.get().moved(levels.mic);
         self.mic_needle.set(mic);
         self.desk().set_mic_level(mic.position());

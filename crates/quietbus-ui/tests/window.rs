@@ -286,3 +286,41 @@ fn a_slow_mixer_is_admitted_and_a_message_can_be_closed() {
     rig.play(25);
     assert_eq!(rig.desk.notice(), "");
 }
+
+/// Presses while the mixer is stuck, and listens to what calls get.
+fn hushes_at_once((x, y): (f32, f32)) {
+    let rig = rig();
+    rig.ask(|mixer| mixer.set_mic_on(true));
+    assert!(rig.desk.settle());
+    rig.play(20);
+    assert!(rig.platform.mic_output() > 0.01, "calls hear the mic");
+
+    let (busy, is_free) = std::sync::mpsc::channel::<()>();
+    rig.desk.with_mixer(move |_| {
+        let _ = is_free.recv();
+    });
+    rig.click(x, y);
+    // One block to fade out.
+    rig.platform.step();
+    let stays_silent = || {
+        for _ in 0..200 {
+            rig.platform.step();
+            assert_eq!(rig.platform.mic_output(), 0.0);
+        }
+    };
+    stays_silent();
+    // Also when the mixer catches up and takes over.
+    drop(busy);
+    assert!(rig.desk.settle());
+    stays_silent();
+}
+
+#[test]
+fn mute_silences_the_mic_while_the_mixer_is_busy() {
+    hushes_at_once((336.0, 119.0));
+}
+
+#[test]
+fn mic_off_silences_the_mic_while_the_mixer_is_busy() {
+    hushes_at_once((316.0, 27.0));
+}

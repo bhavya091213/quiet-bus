@@ -68,8 +68,10 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    /// Loads the settings and starts whatever was on when they were saved.
-    /// A first run starts nothing and asks for nothing.
+    /// Loads the settings and lists devices and apps, but opens nothing. The
+    /// first [`Mixer::tick`] starts whatever was on when they were saved, so a
+    /// host can show the mixer, and let the user mute it, before any sound
+    /// flows. A first run starts nothing and asks for nothing.
     ///
     /// Pass `None` as `store` to remember nothing.
     #[must_use]
@@ -108,7 +110,7 @@ impl Mixer {
             bus: Runner::default(),
             config,
         };
-        mixer.tick();
+        mixer.refresh_lists(Instant::now());
         mixer
     }
 
@@ -374,6 +376,20 @@ impl Mixer {
         self.stop_apps();
         self.keep_running(Instant::now());
         true
+    }
+
+    /// True when sound for this output would reach the call, also because the
+    /// virtual mic is the system's default output.
+    fn feeds_virtual_mic(&self, output: &OutputTarget) -> bool {
+        let is_default = |d: &&Device| d.direction == Direction::Output && d.is_default;
+        match output {
+            OutputTarget::SystemDefault => {
+                let default = self.devices.iter().find(is_default);
+                let cable = self.mic.cable.as_ref();
+                default.is_some_and(|d| cable.is_some_and(|c| c.playback.id == d.id))
+            }
+            OutputTarget::Device { .. } => self.is_virtual_mic(output),
+        }
     }
 
     /// True when the user picked an end of the virtual mic's cable by hand.

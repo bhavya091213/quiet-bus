@@ -356,7 +356,8 @@ pub fn mixer(computer: &Computer) -> (Mixer, Arc<FakeNoise>) {
 pub fn saving_mixer(computer: &Computer, folder: &Path) -> (Mixer, Arc<FakeNoise>) {
     let noise = Arc::new(FakeNoise::default());
     let store = Some(Store::in_folder(folder));
-    let mixer = Mixer::new(Box::new(computer.clone()), noise.clone(), store);
+    let mut mixer = Mixer::new(Box::new(computer.clone()), noise.clone(), store);
+    mixer.tick();
     (mixer, noise)
 }
 

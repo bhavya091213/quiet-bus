@@ -216,7 +216,10 @@ fn work(mut mixer: Mixer, inbox: &Receiver<Change>, board: &Board) {
     let menu = NoiseMenu::of(mixer.noise());
     let mut applied = 0;
     let mut refusal = None;
-    let mut next_tick = Instant::now() + TICK_PERIOD;
+    // The first tick opens streams. The window hears of the mixer before that,
+    // so that it can already mute or stop them.
+    let mut next_tick = Instant::now();
+    let mut is_first = true;
     let publish = |mixer: &Mixer, refusal: &Option<String>, applied| {
         let state = State {
             snapshot: mixer.snapshot(),
@@ -252,7 +255,7 @@ fn work(mut mixer: Mixer, inbox: &Receiver<Change>, board: &Board) {
         if Instant::now() >= next_tick {
             mixer.tick();
             next_tick = Instant::now() + TICK_PERIOD;
-            has_news |= is_watched;
+            has_news |= is_watched || std::mem::take(&mut is_first);
         }
         if has_news {
             publish(&mixer, &refusal, applied);

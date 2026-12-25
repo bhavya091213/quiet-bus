@@ -34,10 +34,9 @@ component Volume inherits HorizontalLayout {
     VerticalLayout {
         alignment: start;
         LampButton {
-            text: root.strip.muting ? "Muting" : "Mute";
+            text: "Mute";
             hint: self.text + " " + root.strip.name;
-            on: root.strip.muted && !root.strip.muting;
-            armed: root.strip.muting;
+            on: root.strip.muted;
             solid: true;
             lamp: Theme.stop;
             lit-text: Theme.chalk;

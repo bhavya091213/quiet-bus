@@ -3,12 +3,12 @@
 use quietbus_core::denoise::{ComputeTarget, NeuralModel};
 use quietbus_core::platform::OutputTarget;
 use quietbus_mixer::{
-    AppSnapshot, Condition, MicSnapshot, Preset, Room, Snapshot, StripConfig, StripId,
+    AppSnapshot, Condition, MicSnapshot, Preset, Room, Snapshot, StripConfig, StripId, StripLine,
     StripSnapshot,
 };
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::engine::State;
+use crate::engine::{Levels, State};
 use crate::generated::{ChoiceView, KnobView, StripView};
 use crate::noise::{delay_in_words, frames_to_ms, COMPUTE, MODELS};
 use crate::strip::{decibels, Controls, Effect, KNOBS};
@@ -20,16 +20,14 @@ pub const FOLLOW_SYSTEM: &str = "System output";
 /// First line of the microphone list.
 pub const FOLLOW_SYSTEM_MIC: &str = "System microphone";
 
-/// Presses the mixer has not confirmed yet. Until it does, sound can still go
-/// out, so nothing may be shown as off or muted.
+/// Presses on a main switch the mixer has not confirmed yet. Until it does,
+/// nothing may be shown as off. Mute needs no confirmation: it works at once.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pending {
     /// The mic was asked to go on or off.
     pub mic: Option<bool>,
     /// App mixing was asked to go on or off.
     pub apps: Option<bool>,
-    /// Keys of strips that were asked to be silent.
-    pub mutes: Vec<i32>,
 }
 
 /// What a main switch shows.
@@ -78,13 +76,25 @@ pub fn config_mut(snapshot: &mut Snapshot, key: i32) -> Option<&mut StripConfig>
     Some(&mut app.strip.config)
 }
 
-fn strip_view(
-    key: i32,
-    name: &str,
-    note: &str,
-    strip: &StripSnapshot,
-    pending: &Pending,
-) -> StripView {
+/// The direct line to the audio behind a strip key.
+pub fn line(snapshot: &Snapshot, key: i32) -> Option<&StripLine> {
+    if key == MIC_KEY {
+        return Some(&snapshot.mic.strip.line);
+    }
+    let app = snapshot.apps.iter().find(|a| app_key(a.number) == key)?;
+    Some(&app.strip.line)
+}
+
+/// Levels as the audio threads last left them, without asking the mixer.
+pub fn levels(snapshot: &Snapshot) -> Levels {
+    let apps = snapshot.apps.iter();
+    Levels {
+        mic: snapshot.mic.strip.line.level(),
+        apps: apps.map(|a| (a.number, a.strip.line.level())).collect(),
+    }
+}
+
+fn strip_view(key: i32, name: &str, note: &str, strip: &StripSnapshot) -> StripView {
     let config = &strip.config;
     let problem = match &strip.condition {
         Condition::Problem(text) => text.as_str(),
@@ -98,7 +108,6 @@ fn strip_view(
         volume: config.volume(),
         volume_text: format!("{} dB", decibels(config.sound.output_gain_db)).into(),
         muted: config.is_muted(),
-        muting: config.is_muted() && pending.mutes.contains(&key),
         eq: config.is_on(Effect::Eq),
         deesser: config.is_on(Effect::DeEsser),
         compressor: config.is_on(Effect::Compressor),
@@ -106,14 +115,14 @@ fn strip_view(
     }
 }
 
-pub fn mic(mic: &MicSnapshot, pending: &Pending) -> StripView {
-    strip_view(MIC_KEY, "You", "", &mic.strip, pending)
+pub fn mic(mic: &MicSnapshot) -> StripView {
+    strip_view(MIC_KEY, "You", "", &mic.strip)
 }
 
 /// What to do next with the mic.
 pub fn mic_advice(mic: &MicSnapshot, pending: &Pending) -> String {
     match pending.mic {
-        Some(false) => return "Turning off. Calls may still hear you.".into(),
+        Some(false) => return "Turning off. Calls no longer hear you.".into(),
         Some(true) => return "Turning on.".into(),
         None => {}
     }
@@ -150,32 +159,29 @@ pub fn mic_input(mic: &MicSnapshot) -> String {
     }
 }
 
-fn app(app: &AppSnapshot, pending: &Pending) -> StripView {
+fn app(app: &AppSnapshot) -> StripView {
     let note = match (&app.strip.condition, app.is_playing) {
         (Condition::Running, true) => "Mixed by Quietbus",
         (Condition::Starting, _) => "Starting",
+        (Condition::Silent, _) => "Playing silence",
         (_, true) => "Playing",
         (_, false) => "Silent",
     };
-    strip_view(app_key(app.number), &app.name, note, &app.strip, pending)
+    strip_view(app_key(app.number), &app.name, note, &app.strip)
 }
 
 /// Strips of the apps that run now.
-pub fn apps(snapshot: &Snapshot, pending: &Pending) -> Vec<StripView> {
+pub fn apps(snapshot: &Snapshot) -> Vec<StripView> {
     let apps = snapshot.apps.iter();
-    apps.map(|a| app(a, pending)).collect()
+    apps.map(app).collect()
 }
 
 /// The strip with this key, or the mic when its app has quit.
-pub fn adjusted<'a>(
-    snapshot: &'a Snapshot,
-    key: i32,
-    pending: &Pending,
-) -> (StripView, &'a StripConfig) {
+pub fn adjusted(snapshot: &Snapshot, key: i32) -> (StripView, &StripConfig) {
     let mut apps = snapshot.apps.iter();
     match apps.find(|a| app_key(a.number) == key) {
-        Some(found) => (app(found, pending), &found.strip.config),
-        None => (mic(&snapshot.mic, pending), &snapshot.mic.strip.config),
+        Some(found) => (app(found), &found.strip.config),
+        None => (mic(&snapshot.mic), &snapshot.mic.strip.config),
     }
 }
 
@@ -259,6 +265,9 @@ pub fn room(mic: &MicSnapshot) -> (&'static str, bool, String) {
             format!("Stay quiet. {:.0}% done.", done * 100.0),
         ),
         _ if !running => ("Sample my room", false, "Turn on Send my mic first.".into()),
+        _ if !mic.strip.config.noise.room_profile => {
+            ("Sample my room", false, "Turn on Fan and hum first.".into())
+        }
         (_, Some(problem)) => ("Sample again", true, problem.clone()),
         (Room::Missing, _) => (
             "Sample my room",
@@ -382,12 +391,9 @@ mod tests {
     fn adjusting_falls_back_to_the_mic_when_an_app_quits() {
         let mut snapshot = mixer().snapshot();
         let key = app_key(snapshot.apps[0].number);
-        assert_eq!(
-            adjusted(&snapshot, key, &Pending::default()).0.name,
-            "Discord"
-        );
+        assert_eq!(adjusted(&snapshot, key).0.name, "Discord");
         snapshot.apps.remove(0);
-        assert_eq!(adjusted(&snapshot, key, &Pending::default()).0.key, MIC_KEY);
+        assert_eq!(adjusted(&snapshot, key).0.key, MIC_KEY);
         assert_eq!(strip_id(&snapshot, key), None);
     }
 
@@ -419,19 +425,15 @@ mod tests {
     fn nothing_looks_off_before_the_mixer_confirms_it() {
         let mut mixer = mixer();
         mixer.set_mic_on(true);
-        let mut snapshot = mixer.snapshot();
-        snapshot.mic.strip.config = snapshot.mic.strip.config.with_mute(true);
+        let snapshot = mixer.snapshot();
         let pending = Pending {
             mic: Some(false),
-            mutes: vec![MIC_KEY],
             ..Pending::default()
         };
-        assert!(mic(&snapshot.mic, &pending).muting);
         assert!(switch(true, true, pending.mic).is_lit);
         assert!(mic_advice(&snapshot.mic, &pending).starts_with("Turning off"));
         assert_eq!(delay(&snapshot.mic, &pending), "Mic is turning off");
         let done = Pending::default();
-        assert!(!mic(&snapshot.mic, &done).muting);
         mixer.set_mic_on(false);
         assert_eq!(delay(&mixer.snapshot().mic, &done), "Mic is off");
     }
@@ -455,5 +457,28 @@ mod tests {
         for (is_on, pending) in [(true, None), (false, Some(true)), (true, Some(false))] {
             assert!(!pressed(is_on, pending));
         }
+    }
+
+    #[test]
+    fn the_room_button_needs_fan_and_hum() {
+        let mut mixer = mixer();
+        mixer.set_mic_on(true);
+        let mut mic = mixer.snapshot().mic;
+        mic.strip.config.noise.room_profile = true;
+        assert!(room(&mic).1);
+        mic.strip.config.noise.room_profile = false;
+        assert!(!room(&mic).1);
+        assert_eq!(room(&mic).2, "Turn on Fan and hum first.");
+    }
+
+    #[test]
+    fn a_quiet_app_keeps_its_effect_buttons() {
+        let mut snapshot = mixer().snapshot();
+        snapshot.apps[0].strip.condition = Condition::Silent;
+        let strip = &apps(&snapshot)[0];
+        assert_eq!(
+            (strip.note.as_str(), strip.problem.as_str()),
+            ("Playing silence", "")
+        );
     }
 }
