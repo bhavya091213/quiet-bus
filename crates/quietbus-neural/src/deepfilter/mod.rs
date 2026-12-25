@@ -50,6 +50,14 @@ impl DeepFilterNet3 {
         })
     }
 
+    /// Runs every stage on every frame that is not silent, instead of only what
+    /// the frame needs. This is the most the model can cost; use it to measure.
+    #[must_use]
+    pub fn with_every_stage(mut self) -> Self {
+        self.network.run_every_stage();
+        self
+    }
+
     fn apply_prediction(&mut self) {
         let target = &self.history[DF_ORDER - 1 - LOOKAHEAD];
         self.clean.copy_from_slice(target);

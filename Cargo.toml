@@ -1,5 +1,6 @@
 [workspace]
-resolver = "2"
+# Version 3 also keeps locked dependencies within `rust-version`.
+resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]

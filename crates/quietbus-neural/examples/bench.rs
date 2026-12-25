@@ -1,4 +1,5 @@
 //! Measures each model's CPU share and time per 10 ms frame, without threads.
+//! The `worker_cpu` example adds the cost of the worker thread.
 //! Run with `cargo run --release -p quietbus-neural --example bench`.
 
 use std::hint::black_box;
@@ -13,9 +14,12 @@ const FRAME_MS: f64 = 10.0;
 
 fn main() -> Result<(), ModelError> {
     measure("RNNoise", &mut RnNoise::new())?;
+    let deep = || DeepFilterNet3::new(ComputeTarget::Cpu);
+    // It skips stages on noise and on clean speech, so this depends on the sound.
+    measure("DeepFilterNet3, this signal", &mut deep()?)?;
     measure(
-        "DeepFilterNet3",
-        &mut DeepFilterNet3::new(ComputeTarget::Cpu)?,
+        "DeepFilterNet3, every stage (budget for this)",
+        &mut deep()?.with_every_stage(),
     )
 }
 

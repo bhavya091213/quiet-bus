@@ -4,7 +4,7 @@ use quietbus_core::denoise::{ComputeTarget, DenoiseFailed, Denoiser};
 
 use crate::frame::{ModelLoader, MODEL_RATE};
 use crate::resample::{taps, Resampler};
-use crate::worker::Remote;
+use crate::worker::{Remote, WorkerHealth};
 use crate::{NeuralError, NeuralOptions};
 
 /// Device frames handled at a time when resampling.
@@ -68,6 +68,13 @@ impl NeuralDenoiser {
     #[must_use]
     pub fn compute(&self) -> ComputeTarget {
         self.compute
+    }
+
+    /// A handle that shows whether the worker still runs. Take it before the
+    /// denoiser moves to the audio thread.
+    #[must_use]
+    pub fn health(&self) -> WorkerHealth {
+        self.remote.health()
     }
 }
 

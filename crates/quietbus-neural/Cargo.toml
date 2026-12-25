@@ -17,3 +17,6 @@ realfft = "3.5"
 rtrb = "0.3"
 tract-onnx = "0.21.15"
 tract-pulse = "0.21.15"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
