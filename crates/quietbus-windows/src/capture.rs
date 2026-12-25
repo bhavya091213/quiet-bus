@@ -6,13 +6,15 @@ use std::{ptr, slice};
 use quietbus_core::bridge::BridgeWriter;
 use quietbus_core::platform::{DeviceId, PlatformError};
 use windows::core::Error;
+use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::Media::Audio::{
-    IAudioCaptureClient, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
+    eCapture, IAudioCaptureClient, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY,
+    AUDCLNT_BUFFERFLAGS_SILENT,
 };
 
 use crate::health::Meters;
 use crate::threads::{next_wake, Event, Wake, DEVICE_CHECK_MS};
-use crate::timing::{milliseconds, ZeroWatch};
+use crate::timing::{milliseconds, PacketWatch, ZeroWatch};
 use crate::wasapi::{device_error, open_client, OpenClient};
 
 /// Frames converted at a time, on the stack.
@@ -35,6 +37,12 @@ impl Pick {
         }
     }
 
+    /// Whether silence arrives as packets too. A microphone always sends, but an
+    /// app that plays nothing may not, and that is no failure.
+    const fn always_sends(self) -> bool {
+        matches!(self, Self::Channel(_))
+    }
+
     /// The chosen channel, when the device does not have it.
     fn missing_from(self, channels: usize) -> Option<usize> {
         match self {
@@ -46,8 +54,6 @@ impl Pick {
 
 /// An open input that has not started.
 pub(crate) struct Capture {
-    // Fields drop in order: the service before the client that made it.
-    service: IAudioCaptureClient,
     open: OpenClient,
     pick: Pick,
     id: DeviceId,
@@ -62,7 +68,7 @@ impl Capture {
     /// Opens a device. The calling thread must have joined the multithreaded
     /// apartment.
     pub(crate) fn open(id: &DeviceId, pick: Pick) -> Result<Self, PlatformError> {
-        Self::from_client(open_client(id, None)?, id, pick)
+        Self::from_client(open_client(id, eCapture, None)?, id, pick)
     }
 
     /// Wraps an initialised client. `id` is only used to report errors.
@@ -78,10 +84,7 @@ impl Capture {
                 open.format.channels
             )));
         }
-        // SAFETY: the client is initialised. Windows refuses an output device.
-        let service = unsafe { open.client.GetService() }.map_err(|e| device_error(id, &e))?;
         Ok(Self {
-            service,
             open,
             pick,
             id: id.clone(),
@@ -117,11 +120,18 @@ impl Capture {
         writer: &mut BridgeWriter,
         meters: &Meters,
     ) -> Result<(), Error> {
+        // Windows wants a service released on the thread that got it, and on the
+        // one that releases the client. Both are this thread, and the service
+        // goes first.
+        // SAFETY: the client is initialised.
+        let service: IAudioCaptureClient = unsafe { self.open.client.GetService()? };
         let mut zeros = ZeroWatch::new(self.open.format.sample_rate);
+        let mut packets = PacketWatch::default();
         let mut first = true;
         // SAFETY: the client is initialised and its event is set.
         unsafe { self.open.client.Start()? };
         loop {
+            let mut stopped = false;
             match next_wake(stop, &self.open.wake)? {
                 Wake::Stop => break,
                 Wake::Audio => {}
@@ -129,10 +139,17 @@ impl Capture {
                     if zeros.pass(DEVICE_CHECK_MS) {
                         meters.nothing_arrived();
                     }
+                    stopped = packets.check() && self.pick.always_sends();
                 }
             }
-            while self.packet(writer, meters, &mut zeros, first)? {
+            while self.packet(&service, writer, meters, &mut zeros, first)? {
                 first = false;
+                stopped = false;
+                packets.arrived();
+            }
+            if stopped {
+                // No allocation: this error carries only its code.
+                return Err(Error::from_hresult(ERROR_TIMEOUT.to_hresult()));
             }
         }
         // SAFETY: the client was started above.
@@ -142,6 +159,7 @@ impl Capture {
     /// Moves one packet into the bridge. False when none was waiting.
     fn packet(
         &self,
+        service: &IAudioCaptureClient,
         writer: &mut BridgeWriter,
         meters: &Meters,
         zeros: &mut ZeroWatch,
@@ -153,8 +171,7 @@ impl Capture {
         // SAFETY: all out-pointers are valid. Every packet that is received is
         // given back below, before the next call.
         unsafe {
-            self.service
-                .GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)?;
+            service.GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)?;
         }
         if frames == 0 {
             return Ok(false);
@@ -185,7 +202,7 @@ impl Capture {
             left -= count;
         }
         // SAFETY: this returns exactly the packet from GetBuffer above.
-        unsafe { self.service.ReleaseBuffer(frames)? };
+        unsafe { service.ReleaseBuffer(frames)? };
         // Windows marks the first packet of a stream too, where nothing is lost.
         if !first && flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
             meters.count_loss();
