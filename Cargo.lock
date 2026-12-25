@@ -33,6 +33,10 @@ name = "quietbus-dsp"
 version = "0.1.0"
 
 [[package]]
+name = "quietbus-hip"
+version = "0.1.0"
+
+[[package]]
 name = "quietbus-macos"
 version = "0.1.0"
 dependencies = [
