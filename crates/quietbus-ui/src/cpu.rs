@@ -28,7 +28,7 @@ impl CpuMeter {
         let (then, used_then) = self.last.replace(now)?;
         let wall = now.0.duration_since(then).as_secs_f64();
         let used = now.1.duration_since(used_then).as_secs_f64();
-        (wall > 0.0).then(|| (100.0 * used / wall / self.cores) as f32)
+        (wall > 0.0).then_some((100.0 * used / wall / self.cores) as f32)
     }
 }
 

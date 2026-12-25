@@ -14,11 +14,16 @@ repository = "https://github.com/bhavya091213/quiet-bus"
 # Platform crates need FFI and opt in per module with a safety comment.
 unsafe_code = "deny"
 missing_docs = "warn"
+# Older compilers do not know every Clippy rule that is named below.
+unknown_lints = "allow"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
+# New in Rust 1.101 and only about style. The audio loops it names are measured
+# and tested as they are.
+chunks_exact_to_as_chunks = "allow"
 
 [profile.release]
 lto = "thin"
