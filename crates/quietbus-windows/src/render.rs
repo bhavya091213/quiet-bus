@@ -8,7 +8,8 @@ use quietbus_core::platform::{DeviceId, PlatformError};
 use windows::core::{Error, Interface};
 use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::Media::Audio::{
-    IAudioRenderClient, IAudioSessionControl, IAudioSessionControl2, AUDCLNT_BUFFERFLAGS_SILENT,
+    eRender, IAudioRenderClient, IAudioSessionControl, IAudioSessionControl2,
+    AUDCLNT_BUFFERFLAGS_SILENT,
 };
 
 use crate::fill::{Progress, RenderFill, StallWatch};
@@ -35,8 +36,6 @@ pub(crate) struct Layout {
 
 /// An open output that has not started.
 pub(crate) struct Render {
-    // Fields drop in order: the service before the client that made it.
-    service: IAudioRenderClient,
     open: OpenClient,
     layout: Layout,
     scratch: Vec<f32>,
@@ -57,13 +56,8 @@ impl Render {
         wanted_rate: Option<u32>,
         layout: Layout,
     ) -> Result<Self, PlatformError> {
-        let open = open_client(id, wanted_rate).map_err(refused_output)?;
-        // SAFETY: the client is initialised. Windows refuses an input device.
-        let service = unsafe { open.client.GetService() }
-            .map_err(|e| refused_output(device_error(id, &e)))?;
-        keep_volume_during_calls(&open);
+        let open = open_client(id, eRender, wanted_rate).map_err(refused_output)?;
         Ok(Self {
-            service,
             scratch: vec![0.0; open.buffer_frames as usize * layout.source_channels],
             open,
             layout,
@@ -100,6 +94,12 @@ impl Render {
         source: &mut dyn RenderSource,
         meters: &Meters,
     ) -> Result<(), Error> {
+        // Windows wants a service released on the thread that got it, and on the
+        // one that releases the client. Both are this thread, and the service
+        // goes first.
+        // SAFETY: the client is initialised.
+        let service: IAudioRenderClient = unsafe { self.open.client.GetService()? };
+        keep_volume_during_calls(&self.open);
         let rate = self.open.format.sample_rate;
         let mut fill = RenderFill::new(self.open.period_frames, self.open.buffer_frames, rate);
         let mut stall = StallWatch::default();
@@ -108,9 +108,9 @@ impl Render {
         // SAFETY: the client is initialised and its event is set. The silence
         // fits the empty buffer, and the flag means its bytes are never read.
         unsafe {
-            self.service.GetBuffer(fill.level())?;
+            service.GetBuffer(fill.level())?;
             let silent = AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
-            self.service.ReleaseBuffer(fill.level(), silent)?;
+            service.ReleaseBuffer(fill.level(), silent)?;
             self.open.client.Start()?;
         }
         loop {
@@ -136,7 +136,7 @@ impl Render {
             }
             meters.set_queued_ms(milliseconds(fill.level(), rate));
             if frames > 0 {
-                self.write(frames, source)?;
+                self.write(&service, frames, source)?;
             }
             stall.wrote(waiting + frames);
         }
@@ -144,7 +144,12 @@ impl Render {
         unsafe { self.open.client.Stop() }
     }
 
-    fn write(&mut self, frames: u32, source: &mut dyn RenderSource) -> Result<(), Error> {
+    fn write(
+        &mut self,
+        service: &IAudioRenderClient,
+        frames: u32,
+        source: &mut dyn RenderSource,
+    ) -> Result<(), Error> {
         let count = frames as usize;
         let channels = self.layout.source_channels;
         let block = &mut self.scratch[..count * channels];
@@ -154,10 +159,10 @@ impl Render {
         // then returns room for `frames` whole frames, used only until the
         // matching ReleaseBuffer.
         unsafe {
-            let data = self.service.GetBuffer(frames)?;
+            let data = service.GetBuffer(frames)?;
             let bytes = slice::from_raw_parts_mut(data, count * format.bytes_per_frame());
             format.write_pair(block, channels, self.layout.first_channel, bytes);
-            self.service.ReleaseBuffer(frames, 0)
+            service.ReleaseBuffer(frames, 0)
         }
     }
 }
