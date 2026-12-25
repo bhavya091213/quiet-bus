@@ -156,6 +156,13 @@ impl ChainFeed {
         drop(take(&self.handover.old));
     }
 
+    /// Whether the stream still lives.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        // Only the two ends share the handover.
+        Arc::strong_count(&self.handover) > 1
+    }
+
     /// The newest chain of a stream that was dropped, for its successor. `None`
     /// while the stream lives.
     #[must_use]

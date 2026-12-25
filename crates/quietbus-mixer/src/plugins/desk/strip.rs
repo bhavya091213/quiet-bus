@@ -24,7 +24,9 @@ pub(super) struct Entry {
     pub(super) stage: Stage,
     /// When it last started something that may crash.
     pub(super) trial: Option<Instant>,
-    /// It survived a trial since it was loaded, so preparing it again for
+    /// It was prepared since it was loaded.
+    pub(super) was_prepared: bool,
+    /// It survived a trial since it was prepared, so preparing it again for
     /// another plugin's sake does not make it a suspect.
     pub(super) is_trusted: bool,
     requests: Guard,
@@ -39,6 +41,7 @@ impl Entry {
             saved,
             stage,
             trial: None,
+            was_prepared: false,
             is_trusted: false,
             requests: Guard::default(),
             must_reload: false,
@@ -137,6 +140,7 @@ impl DeskStrip {
                 let _ = self.rack.move_to(slot, before);
                 let _ = self.rack.set_bypass(slot, self.entries[place].saved.bypass);
                 self.is_changed = true;
+                self.entries[place].was_prepared = false;
                 self.entries[place].is_trusted = false;
                 Stage::Loaded(slot)
             }
@@ -150,7 +154,8 @@ impl DeskStrip {
     }
 
     /// Whether the stream needs a chain now. Waits until all plugins are
-    /// loaded, so that a start restarts the stream once at most.
+    /// loaded, so that a start restarts the stream once at most. Also waits for
+    /// a stream, so that a plugin's trial covers its first sound.
     pub(super) fn must_prepare(&mut self, now: Instant) -> bool {
         let streams = self.mailbox.streams();
         let is_new = std::mem::replace(&mut self.seen_streams, streams) != streams;
@@ -164,13 +169,14 @@ impl DeskStrip {
         }
         self.is_changed |= self.formats.take_due(now);
         let is_loading = self.entries.iter().any(|e| e.stage == Stage::Waiting);
-        self.is_changed && !is_loading && self.mailbox.format().is_some()
+        self.is_changed && !is_loading && self.mailbox.is_running()
     }
 
     pub(super) fn start_trials(&mut self, now: Instant) {
         let is_suspect = |e: &&mut Entry| e.slot().is_some() && !e.is_trusted;
         for entry in self.entries.iter_mut().filter(is_suspect) {
             entry.trial = Some(now);
+            entry.was_prepared = true;
         }
     }
 

@@ -107,6 +107,11 @@ impl StripPlugins {
         self.lock().format
     }
 
+    /// Whether a stream lives that would play a new chain.
+    pub(crate) fn is_running(&self) -> bool {
+        self.lock().feed.as_ref().is_some_and(ChainFeed::is_live)
+    }
+
     /// The format to prepare a chain for, when the newest stream had to start
     /// without one.
     #[must_use]

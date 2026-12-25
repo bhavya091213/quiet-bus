@@ -33,6 +33,11 @@ struct Script {
     /// What the crash marker said while a plugin was opened.
     marker: Option<PathBuf>,
     marked: Vec<String>,
+    /// How long opening and preparing a plugin take.
+    opening: Duration,
+    preparing: Duration,
+    /// Time spent on that so far.
+    spent: Duration,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +57,8 @@ impl PluginInstance for Scripted {
     fn activate(&mut self, config: AudioConfig) -> Result<Activated, PluginError> {
         let mut script = self.rig.0.lock().unwrap();
         script.log.push(format!("prepare {}", self.name));
+        let took = script.preparing;
+        script.spent += took;
         if script.refuses_format.as_ref() == Some(&self.name) {
             return Err(PluginError::Unsupported("mono".into()));
         }
@@ -106,6 +113,8 @@ impl PluginLibrary for Rig {
         let name = file.to_str().unwrap().to_owned();
         let mut script = self.0.lock().unwrap();
         script.log.push(format!("open {name}"));
+        let took = script.opening;
+        script.spent += took;
         if let Some(marker) = &script.marker {
             let marked = std::fs::read_to_string(marker).unwrap_or_default();
             script.marked.push(marked);
@@ -133,6 +142,10 @@ struct Test {
 }
 
 fn start(rig: &Rig, folder: PathBuf) -> Test {
+    start_with(rig, folder, true)
+}
+
+fn start_with(rig: &Rig, folder: PathBuf, mic_on: bool) -> Test {
     let computer = Computer::new();
     let board = Arc::new(PluginBoard::default());
     let mut mixer = Mixer::with_plugins(
@@ -143,7 +156,7 @@ fn start(rig: &Rig, folder: PathBuf) -> Test {
     );
     // Nothing but the limiter, so levels can be compared.
     mixer.change_strip(&MIC, StripConfig::for_app());
-    mixer.set_mic_on(true);
+    mixer.set_mic_on(mic_on);
     let marker = folder.join("starting.json");
     rig.0.lock().unwrap().marker = Some(marker.clone());
     let desk = PluginDesk::new(board, Arc::new(rig.clone()), Some(marker));
@@ -173,10 +186,16 @@ impl Test {
         let mut events = Vec::new();
         for _ in 0..steps {
             self.now += Duration::from_millis(100);
-            events.extend(self.desk.tick_at(self.now));
-            self.mixer.tick_at(self.now);
+            let clock = || self.now + self.rig.0.lock().unwrap().spent;
+            events.extend(self.desk.tick_with(&clock));
+            self.mixer.tick_at(clock());
         }
         events
+    }
+    /// Whether the plugin would be held if Quietbus crashed now.
+    fn is_on_trial(&self, name: &str) -> bool {
+        let marker = std::fs::read_to_string(self.folder.join("starting.json"));
+        marker.unwrap().contains(&format!("\"{name}\""))
     }
     fn hear(&self) -> f32 {
         self.computer.hear(|k| matches!(k, Kind::Mic(_)), 0.02)
@@ -321,6 +340,66 @@ fn a_plugin_that_crashed_quietbus_waits_for_the_user() {
     let mut test = start(&rig, folder);
     test.run(3);
     assert_eq!(test.conditions(), [Ready, Ready]);
+}
+
+#[test]
+fn a_plugin_that_never_played_is_not_trusted() {
+    // Saved while the mic was on, but the mic is off at the next start.
+    let mut test = with(&[("a", 0)]);
+    test.add("a");
+    test.run(2);
+    test.mixer.set_mic_on(false);
+    test.run(2);
+    let (rig, folder) = (test.rig.clone(), test.folder.clone());
+    drop(test);
+
+    let mut test = start_with(&rig, folder, false);
+    test.run(150);
+    assert!(!test.is_on_trial("a"), "loading it went well");
+    let prepared = test.count("prepare a");
+    test.mixer.set_mic_on(true);
+    test.run(2);
+    assert_eq!(test.count("prepare a"), prepared + 1);
+    assert!(test.is_on_trial("a"), "it plays for the first time");
+    test.run(150);
+    assert!(!test.is_on_trial("a"));
+
+    // It is trusted now, so another plugin's sake does not put it on trial.
+    test.add("b");
+    test.rig.0.lock().unwrap().delays.insert("b".into(), 0);
+    test.run(2);
+    assert!(test.is_on_trial("b") && !test.is_on_trial("a"));
+}
+
+#[test]
+fn a_plugin_added_while_the_mic_is_off_is_on_trial_once_it_plays() {
+    let mut test = with(&[("a", 0)]);
+    test.run(2);
+    test.mixer.set_mic_on(false);
+    test.run(2);
+    test.add("a");
+    test.run(150);
+    assert!(!test.is_on_trial("a"));
+    test.mixer.set_mic_on(true);
+    test.run(3);
+    assert!(test.is_on_trial("a"));
+}
+
+#[test]
+fn a_trial_starts_after_a_slow_load_or_start() {
+    let long = Duration::from_secs(11);
+    for (opening, preparing) in [(long, Duration::ZERO), (Duration::ZERO, long)] {
+        let mut test = with(&[("a", 0)]);
+        {
+            let mut script = test.rig.0.lock().unwrap();
+            (script.opening, script.preparing) = (opening, preparing);
+        }
+        test.add("a");
+        test.run(20);
+        assert!(test.is_on_trial("a"), "{opening:?} {preparing:?}");
+        test.run(150);
+        assert!(!test.is_on_trial("a"));
+    }
 }
 
 #[test]

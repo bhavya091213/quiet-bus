@@ -120,26 +120,31 @@ impl PluginDesk {
 
     /// Follows the mixer and the plugins, and loads one plugin at most.
     pub fn tick(&mut self) -> Vec<DeskEvent> {
-        self.tick_at(Instant::now())
+        self.tick_with(&Instant::now)
     }
 
-    /// [`PluginDesk::tick`] at a given moment, for tests.
-    pub fn tick_at(&mut self, now: Instant) -> Vec<DeskEvent> {
+    /// [`PluginDesk::tick`] with another clock, for tests. The clock is read
+    /// more than once, because a plugin may take long to load or prepare.
+    pub fn tick_with(&mut self, clock: &dyn Fn() -> Instant) -> Vec<DeskEvent> {
+        let now = clock();
         self.find_strips();
         let mut events = Vec::new();
         for strip in &mut self.strips {
             strip.poll(now, &mut events);
         }
-        self.load_one(now);
+        self.load_one(clock);
         for index in 0..self.strips.len() {
+            let now = clock();
             if self.strips[index].must_prepare(now) {
                 self.strips[index].start_trials(now);
                 self.mark(now);
                 self.strips[index].prepare(&mut events);
+                // It plays from now on, however long that took.
+                self.strips[index].start_trials(clock());
             }
             self.strips[index].mailbox.collect();
         }
-        self.mark(now);
+        self.mark(clock());
         events
     }
 
@@ -171,7 +176,8 @@ impl PluginDesk {
         PluginId(self.next_id)
     }
 
-    fn load_one(&mut self, now: Instant) {
+    fn load_one(&mut self, clock: &dyn Fn() -> Instant) {
+        let now = clock();
         let next = self.strips.iter_mut().enumerate().find_map(|(index, s)| {
             let place = s.entries.iter().position(|e| e.stage == Stage::Waiting)?;
             s.entries[place].trial = Some(now);
@@ -180,6 +186,7 @@ impl PluginDesk {
         if let Some((index, place)) = next {
             self.mark(now);
             self.strips[index].load(place, self.library.as_ref());
+            self.strips[index].entries[place].trial = Some(clock());
         }
     }
 
@@ -191,7 +198,8 @@ impl PluginDesk {
             let is_new = |at: &Instant| now.saturating_duration_since(*at) < TRIAL;
             if entry.trial.is_some_and(|at| !is_new(&at)) {
                 entry.trial = None;
-                entry.is_trusted = true;
+                // Loading it well says nothing about how it plays.
+                entry.is_trusted = entry.was_prepared;
             }
             let name = identity(&entry.saved);
             if entry.trial.is_some() && !names.contains(&name) {
@@ -315,7 +323,9 @@ impl PluginDesk {
         self.mark(now);
         let (strip, place) = self.find(id).ok_or("That plugin is gone.")?;
         // SAFETY: the caller makes the same promise.
-        unsafe { strip.open_editor(place, parent) }
+        let opened = unsafe { strip.open_editor(place, parent) };
+        strip.entries[place].trial = Some(Instant::now());
+        opened
     }
 
     /// Closes a plugin's window and saves its settings.

@@ -132,8 +132,9 @@ cannot be found, loaded, restored or prepared stays in the list with the reason
 and its last state until the user retries or removes it.
 
 The crash marker is a small file that names every plugin on trial: from just
-before it is loaded or its window opens until 10 seconds later. A crash leaves the file behind,
-and those plugins are held at every start until the user retries, adds or
+before it is loaded, first plays or its window opens until 10 seconds after that
+worked. Plugins are only prepared while their strip has a stream, so a trial always
+covers the first sound. A crash leaves the file behind, and those plugins are held at every start until the user retries, adds or
 removes them. Two plugins on trial together are both held. A crash after the
 trial blames nobody. Quitting by force during a trial looks like a crash.
 
