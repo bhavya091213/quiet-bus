@@ -163,7 +163,10 @@ impl AudioEnd {
             }
             Playing::Missing
         };
-        self.shared.set_too_slow(self.patience.is_over());
+        // Never taken back here: a busy worker may not have seen it yet.
+        if self.patience.is_over() {
+            self.shared.set_too_slow(true);
+        }
         playing
     }
 
