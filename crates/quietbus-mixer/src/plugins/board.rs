@@ -73,6 +73,8 @@ struct Mailbox {
     must_restart: bool,
     /// Delay of the plugins in the newest stream, in frames.
     delay: usize,
+    /// How many streams were built.
+    streams: u64,
 }
 
 /// One strip's mailbox. Copies share it. It is locked for moments only and
@@ -118,6 +120,13 @@ impl StripPlugins {
     #[must_use]
     pub fn needs_restart(&self) -> bool {
         self.lock().waiting.is_some()
+    }
+
+    /// How many streams this strip has had. A new number with a
+    /// [`StripPlugins::wanted`] format is a new wish.
+    #[must_use]
+    pub(crate) fn streams(&self) -> u64 {
+        self.lock().streams
     }
 
     /// Delay of the plugins in the newest stream, in frames.
@@ -176,6 +185,7 @@ impl StripPlugins {
         let mut mailbox = self.lock();
         let waiting = mailbox.waiting.take();
         mailbox.must_restart = false;
+        mailbox.streams += 1;
         // Preparing the waiting chain took the plugins away from the last one,
         // so that one is of no use any more. What a dry stream leaves is empty.
         let left = match &mailbox.feed {

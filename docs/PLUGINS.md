@@ -75,7 +75,7 @@ Only the scanner may load libraries from other developers
 once it hosts plugins; the README explains the cost. Add it in that change, not
 before.
 
-## Plugins on mixer strips: partly built
+## Plugins on mixer strips: built, not in the app yet
 
 | Part | State |
 |---|---|
@@ -83,8 +83,10 @@ before.
 | Saved lists: `mic_plugins` and `app_plugins` in the settings file | Built |
 | `PluginBoard`, one `StripPlugins` mailbox per strip, `Mixer::with_plugins` | Built |
 | A `LiveChain` before the `ChannelStrip` of every mic and app stream | Built |
-| The main-thread desk, crash marker and loop guard | Not built |
-| Restarting a strip when `StripPlugins::needs_restart` | Not built: the chain waits for the next stream |
+| `PluginDesk` on the main thread, with the crash marker and loop guard | Built |
+| Restarting a strip for a new delay, on the mixer's next tick | Built |
+| `plugin_delay_frames` in `StripSnapshot` | Built |
+| Controls in the window, and `Mixer::with_plugins` in the app | Not built |
 
 The limiter sits after the plugins, so a loud plugin is held at its ceiling. If
 the user switches the limiter off, nothing holds a plugin back.
@@ -123,13 +125,25 @@ They share one locked mailbox per strip, which no audio thread touches:
 
 Loop guard, for each plugin's own requests and for each strip's format changes:
 wait until requests stop for half a second, then double the wait after every
-restart. After the sixth, stop following and say so. A calm minute or any change
-by the user to that strip starts afresh.
+restart. After the sixth, stop following and say so. A request after a calm
+minute, or any change by the user to that strip, starts afresh.
 
 A saved entry holds file, class, name, vendor, version, bypass and state. An entry that
-cannot be found, loaded, restored or prepared will stay in the list with the reason
-and its old state. Before loading a saved plugin the desk writes a marker, so
-one that crashes Quietbus is not loaded again at the next start without asking.
+cannot be found, loaded, restored or prepared stays in the list with the reason
+and its last state until the user retries or removes it.
+
+The crash marker is a small file that names every plugin on trial: from just
+before it is loaded or its window opens until 10 seconds later. A crash leaves the file behind,
+and those plugins are held at every start until the user retries, adds or
+removes them. Two plugins on trial together are both held. A crash after the
+trial blames nobody. Quitting by force during a trial looks like a crash.
+
+The window must:
+
+1. Create the desk on the main thread and call `tick` with every meter refresh.
+2. Give `open_editor` a native view, and act on `DeskEvent`.
+3. Drop the desk before the mixer. That saves the plugins' last settings, which
+   are otherwise saved when an editor closes or `capture` is called.
 
 ## When a plugin misbehaves
 
