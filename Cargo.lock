@@ -4009,6 +4009,7 @@ dependencies = [
  "png",
  "quietbus-core",
  "quietbus-dsp",
+ "quietbus-mixer",
  "slint",
  "slint-build",
  "windows-sys 0.61.2",

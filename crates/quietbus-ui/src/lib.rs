@@ -5,6 +5,7 @@
 
 mod app;
 pub mod cpu;
+pub mod engine;
 pub mod fake;
 #[cfg(target_os = "macos")]
 mod macos;

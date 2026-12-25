@@ -31,6 +31,7 @@ opt-level = 2
 [workspace.dependencies]
 quietbus-dsp = { path = "crates/quietbus-dsp" }
 quietbus-core = { path = "crates/quietbus-core" }
+quietbus-mixer = { path = "crates/quietbus-mixer" }
 quietbus-macos = { path = "crates/quietbus-macos" }
 quietbus-windows = { path = "crates/quietbus-windows" }
 quietbus-denoise = { path = "crates/quietbus-denoise" }

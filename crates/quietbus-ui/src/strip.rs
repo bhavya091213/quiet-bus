@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use quietbus_dsp::{SharedSettings, StripSettings};
+use quietbus_mixer::StripConfig;
 
 use crate::meter::{ruler_db, ruler_position, Level};
 
@@ -279,6 +280,75 @@ impl Strip {
     }
 }
 
+/// What the window's buttons and sliders do to a strip. Each returns a changed
+/// copy.
+pub trait Controls: Sized {
+    /// Whether an effect is on.
+    fn is_on(&self, effect: Effect) -> bool;
+    /// Switches an effect.
+    #[must_use]
+    fn with(self, effect: Effect, on: bool) -> Self;
+    /// Moves one slider and switches its effect on, so the change is heard.
+    #[must_use]
+    fn turned(self, knob: &Knob, position: f32) -> Self;
+    /// Whether the strip is muted.
+    fn is_muted(&self) -> bool;
+    /// Mutes or unmutes.
+    #[must_use]
+    fn with_mute(self, muted: bool) -> Self;
+    /// Fader position on the ruler.
+    fn volume(&self) -> f32;
+    /// Moves the fader to a place on the ruler. It catches at 0 dB.
+    #[must_use]
+    fn with_volume(self, position: f32) -> Self;
+}
+
+impl Controls for StripConfig {
+    fn is_on(&self, effect: Effect) -> bool {
+        match effect {
+            Effect::Eq => self.eq_on,
+            Effect::DeEsser => self.sound.deesser_on > 0.5,
+            Effect::Compressor => self.sound.compressor_on > 0.5,
+            Effect::PopLimiter => self.sound.limiter_on > 0.5,
+        }
+    }
+
+    fn with(mut self, effect: Effect, on: bool) -> Self {
+        let value = f32::from(u8::from(on));
+        match effect {
+            Effect::Eq => self.eq_on = on,
+            Effect::DeEsser => self.sound.deesser_on = value,
+            Effect::Compressor => self.sound.compressor_on = value,
+            Effect::PopLimiter => self.sound.limiter_on = value,
+        }
+        self
+    }
+
+    fn turned(mut self, knob: &Knob, position: f32) -> Self {
+        (knob.set)(&mut self.sound, knob.value_at(position));
+        self.with(knob.effect, true)
+    }
+
+    fn is_muted(&self) -> bool {
+        self.sound.mute > 0.5
+    }
+
+    fn with_mute(mut self, muted: bool) -> Self {
+        self.sound.mute = f32::from(u8::from(muted));
+        self
+    }
+
+    fn volume(&self) -> f32 {
+        ruler_position(self.sound.output_gain_db)
+    }
+
+    fn with_volume(mut self, position: f32) -> Self {
+        let db = ruler_db(position);
+        self.sound.output_gain_db = if db.abs() < 0.4 { 0.0 } else { db };
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +409,21 @@ mod tests {
         assert_eq!(knob("Mid centre").text(&settings), "1.5 kHz");
         assert_eq!(knob("Ratio").text(&settings), "3.0 to 1");
         assert_eq!(decibels(-6.0), "\u{2212}6.0");
+    }
+
+    #[test]
+    fn a_changed_copy_keeps_the_rest_of_the_strip() {
+        let start = StripConfig::for_app();
+        let turned = start.turned(knob("Low"), 1.0);
+        assert!(turned.is_on(Effect::Eq) && !start.is_on(Effect::Eq));
+        assert_eq!(turned.sound.low_gain_db, 18.0);
+        assert_eq!(turned.with(Effect::Eq, false).sound.low_gain_db, 18.0);
+        let quiet = turned.with_volume(ruler_position(-12.0)).with_mute(true);
+        assert!((quiet.volume() - ruler_position(-12.0)).abs() < 0.01);
+        assert!(quiet.is_muted());
+        assert_eq!(
+            turned.with_volume(ruler_position(0.2)).sound.output_gain_db,
+            0.0
+        );
     }
 }

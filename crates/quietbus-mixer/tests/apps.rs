@@ -229,3 +229,35 @@ fn a_silent_app_points_to_the_capture_permission() {
     };
     assert!(text.contains("Allow audio capture"), "{text}");
 }
+
+#[test]
+fn apps_never_play_into_the_virtual_mic() {
+    let computer = Computer::new();
+    let (mut mixer, _) = mixer(&computer);
+    let cable = computer.world().cable.clone().expect("a cable");
+    let ends = [cable.playback.id.clone(), cable.recording.id.clone()];
+    let picked = ends.map(|id| OutputTarget::Device {
+        id,
+        first_channel: None,
+    });
+    mixer.set_apps_on(true);
+    for output in picked.clone() {
+        assert!(!mixer.set_output(output));
+        assert_eq!(mixer.snapshot().output, OutputTarget::SystemDefault);
+    }
+
+    // Picked while the driver was missing, or saved by an older version.
+    computer.change(|world| world.cable = None);
+    mixer.tick();
+    assert!(mixer.set_output(picked[0].clone()));
+    computer.change(|world| world.cable = Some(cable));
+    mixer.set_apps_on(false);
+    mixer.tick();
+    mixer.set_apps_on(true);
+    assert!(!computer.is_open(&Kind::Bus(picked[0].clone())));
+    let problem = mixer.snapshot().apps_problem.expect("an explanation");
+    assert!(problem.contains("virtual mic"), "{problem}");
+    assert!(mixer.set_output(OutputTarget::SystemDefault));
+    assert_eq!(mixer.snapshot().apps_problem, None);
+    assert!(mixer.snapshot().output_stats.is_some());
+}
