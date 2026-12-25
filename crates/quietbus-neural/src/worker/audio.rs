@@ -5,6 +5,7 @@ use std::sync::Arc;
 use quietbus_core::denoise::DenoiseFailed;
 use rtrb::{Consumer, Producer};
 
+use super::patience::Patience;
 use super::{Answer, Hop, Tag};
 use crate::hop::HOP;
 use crate::status::Shared;
@@ -28,6 +29,7 @@ pub(super) struct AudioEnd {
     hops: Producer<Hop>,
     answers: Consumer<Answer>,
     shared: Arc<Shared>,
+    patience: Patience,
     /// The hop being filled.
     hop: Hop,
     filled: usize,
@@ -48,6 +50,7 @@ impl AudioEnd {
             hops,
             answers,
             shared,
+            patience: Patience::default(),
             hop: Hop {
                 tag: Tag::default(),
                 audio: [0.0; HOP],
@@ -74,13 +77,15 @@ impl AudioEnd {
         input: &[f32],
         output: &mut [f32],
     ) -> Result<(), DenoiseFailed> {
+        // This hop and later ones reach the worker during this call at the earliest.
+        let first_new = self.hop.tag.sequence;
         let total = input.len().min(output.len());
         let mut complete = true;
         let mut done = 0;
         while done < total {
             // Looking only now gives the worker the time between two blocks.
             if self.filled == 0 {
-                self.playing = self.next_answer();
+                self.playing = self.next_answer(first_new);
             }
             let count = (HOP - self.filled).min(total - done);
             let within = self.filled..self.filled + count;
@@ -116,7 +121,8 @@ impl AudioEnd {
         self.filled = 0;
         self.playing = Playing::Silence;
         self.shared.set_first_open(self.hop.tag.epoch);
-        self.shared.clear_late();
+        self.patience = Patience::default();
+        self.shared.set_too_slow(false);
     }
 
     fn send(&mut self) {
@@ -127,28 +133,38 @@ impl AudioEnd {
         self.filled = 0;
     }
 
-    /// Finds the answer to play while the hop in `self.hop` fills up.
-    fn next_answer(&mut self) -> Playing {
+    /// Finds the answer to play while the hop in `self.hop` fills up. The worker
+    /// had no time yet for `first_new` and later hops.
+    fn next_answer(&mut self, first_new: u64) -> Playing {
         let Tag { sequence, epoch } = self.hop.tag;
         let due = sequence.saturating_sub(HOPS_BEHIND);
         let started = sequence >= epoch + HOPS_BEHIND;
-        let first_open = if started { due + 1 } else { epoch };
+        // A hop from this very call is too late to be heard, but the worker still
+        // cleans it. Skipping it would spoil the next one too.
+        let first_open = if started {
+            (due + 1).min(first_new)
+        } else {
+            epoch
+        };
         self.shared.set_first_open(first_open);
         let found = self.take(due.max(epoch), started);
         if !started {
             return Playing::Silence;
         }
-        if !found {
-            self.shared.count_late();
-            return Playing::Missing;
-        }
-        self.shared.clear_late();
-        if self.answer.usable {
+        let playing = if found && self.answer.usable {
+            self.patience.clean();
             Playing::Clean
         } else {
             self.shared.count_missed();
+            if found {
+                self.patience.unusable();
+            } else if due < first_new {
+                self.patience.late();
+            }
             Playing::Missing
-        }
+        };
+        self.shared.set_too_slow(self.patience.is_over());
+        playing
     }
 
     /// Throws away answers older than `wanted`, then takes that one if it is

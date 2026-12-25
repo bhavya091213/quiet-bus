@@ -10,7 +10,7 @@ use quietbus_core::denoise::{ComputeTarget, DenoiseSettings, Denoiser, NeuralMod
 
 use crate::hop::HopModel;
 use crate::status::{DenoiserStatus, Fallback};
-use crate::worker::WorkerDenoiser;
+use crate::worker::{WorkerDenoiser, WorkerStart};
 
 /// What a model's constructor returns.
 pub type ModelResult = Result<Box<dyn HopModel>, Box<dyn Error + Send + Sync>>;
@@ -24,6 +24,8 @@ pub struct ModelConstructors<'a> {
     pub inline: &'a dyn Fn(Box<dyn HopModel>) -> Box<dyn Denoiser>,
     /// The accelerator model, or `None` when this build has no support for one.
     pub accelerator: Option<&'a dyn Fn() -> ModelResult>,
+    /// Prepares the thread that the accelerator model runs on, if it needs that.
+    pub worker_start: Option<&'a WorkerStart>,
 }
 
 /// A denoiser for a mic chain, and a handle for the UI.
@@ -39,6 +41,8 @@ pub struct SelectedDenoiser {
 pub enum SelectError {
     /// Quietbus cannot run this model yet.
     NotAvailable(NeuralModel),
+    /// The model amount is not a number. Holds the value.
+    BadAmount(f32),
     /// Even the CPU model could not be built.
     Cpu(Box<dyn Error + Send + Sync>),
 }
@@ -49,6 +53,7 @@ impl fmt::Display for SelectError {
             Self::NotAvailable(model) => {
                 write!(f, "the noise model {model:?} is not available yet")
             }
+            Self::BadAmount(amount) => write!(f, "the noise model amount cannot be {amount}"),
             Self::Cpu(error) => write!(f, "the noise model did not start: {error}"),
         }
     }
@@ -57,7 +62,7 @@ impl fmt::Display for SelectError {
 impl Error for SelectError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::NotAvailable(_) => None,
+            Self::NotAvailable(_) | Self::BadAmount(_) => None,
             Self::Cpu(error) => Some(&**error),
         }
     }
@@ -106,7 +111,8 @@ fn on_accelerator(
         Err(error) => return Ok(Err(error.to_string())),
     };
     let cpu = (models.cpu)().map_err(SelectError::Cpu)?;
-    Ok(WorkerDenoiser::new(accelerator, cpu)
+    let start = models.worker_start.cloned();
+    Ok(WorkerDenoiser::with_start(accelerator, cpu, start)
         .map(|worker| SelectedDenoiser {
             status: worker.status(),
             denoiser: Box::new(worker),
@@ -181,6 +187,7 @@ mod tests {
             cpu: &cpu,
             inline: &inline,
             accelerator,
+            worker_start: None,
         };
         select_denoiser(&settings, models)
     }
@@ -229,6 +236,25 @@ mod tests {
     }
 
     #[test]
+    fn the_worker_thread_is_prepared() {
+        let (ran, wait) = std::sync::mpsc::channel();
+        let start: WorkerStart = std::sync::Arc::new(move || {
+            let _ = ran.send(());
+            Box::new(())
+        });
+        let models = ModelConstructors {
+            cpu: &cpu,
+            inline: &inline,
+            accelerator: Some(&cpu),
+            worker_start: Some(&start),
+        };
+        let wanted = settings(NeuralModel::RnNoise, ComputeTarget::Accelerator);
+        let _running = select_denoiser(&wanted, models).unwrap();
+        wait.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+    }
+
+    #[test]
     fn an_accelerator_that_does_not_start_gives_way_to_the_cpu() {
         let broken = || -> ModelResult { Err("no GPU".into()) };
         let slower = || -> ModelResult { Ok(Box::new(Model(HOP))) };
@@ -257,6 +283,7 @@ mod tests {
             cpu: &broken,
             inline: &inline,
             accelerator: Some(&cpu),
+            worker_start: None,
         };
         for compute in [ComputeTarget::Cpu, ComputeTarget::Accelerator] {
             let wanted = settings(NeuralModel::RnNoise, compute);

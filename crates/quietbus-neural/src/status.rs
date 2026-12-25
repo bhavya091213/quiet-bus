@@ -1,7 +1,7 @@
 //! What the UI can see of a running denoiser.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::backend::BackendError;
@@ -13,6 +13,8 @@ pub enum ActiveCompute {
     Cpu,
     /// On the GPU or another accelerator.
     Accelerator,
+    /// Nowhere. The CPU model panicked too, so only the raw voice is left.
+    Stopped,
 }
 
 /// Why the CPU took over from the accelerator.
@@ -24,8 +26,10 @@ pub enum Fallback {
     Failed(BackendError),
     /// The accelerator returned numbers that are not audio.
     BadOutput,
-    /// Too many results in a row came too late.
+    /// Too many results came too late.
     TooSlow,
+    /// The accelerator's code panicked.
+    Panicked,
 }
 
 impl fmt::Display for Fallback {
@@ -35,6 +39,7 @@ impl fmt::Display for Fallback {
             Self::Failed(error) => write!(f, "the accelerator stopped working: {error}"),
             Self::BadOutput => f.write_str("the accelerator returned unusable audio"),
             Self::TooSlow => f.write_str("the accelerator was too slow"),
+            Self::Panicked => f.write_str("the accelerator crashed"),
         }
     }
 }
@@ -63,6 +68,7 @@ impl DenoiserStatus {
     #[must_use]
     pub fn active(&self) -> ActiveCompute {
         match &self.0 {
+            Source::Worker(shared) if shared.has_stopped() => ActiveCompute::Stopped,
             Source::Worker(shared) if shared.fallback().is_none() => ActiveCompute::Accelerator,
             _ => ActiveCompute::Cpu,
         }
@@ -91,6 +97,7 @@ impl DenoiserStatus {
 const FAILED: u64 = 1;
 const BAD_OUTPUT: u64 = 2;
 const TOO_SLOW: u64 = 3;
+const PANICKED: u64 = 4;
 
 /// Numbers the audio thread and the worker tell each other. Audio itself goes
 /// through the queues, which also order the memory, so these can be relaxed.
@@ -99,10 +106,12 @@ pub(crate) struct Shared {
     /// Results of hops before this one are of no use any more.
     first_open: AtomicU64,
     missed: AtomicU64,
-    late_in_a_row: AtomicU32,
+    /// The audio thread has run out of patience with the accelerator.
+    too_slow: AtomicBool,
     /// Zero while the accelerator is in use. Otherwise the kind of fallback,
     /// with the error number in the upper half.
     fallback: AtomicU64,
+    model_stopped: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -119,17 +128,12 @@ impl Shared {
         self.missed.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn count_late(&self) {
-        self.count_missed();
-        self.late_in_a_row.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn set_too_slow(&self, too_slow: bool) {
+        self.too_slow.store(too_slow, Ordering::Relaxed);
     }
 
-    pub(crate) fn clear_late(&self) {
-        self.late_in_a_row.store(0, Ordering::Relaxed);
-    }
-
-    pub(crate) fn late_in_a_row(&self) -> u32 {
-        self.late_in_a_row.load(Ordering::Relaxed)
+    pub(crate) fn is_too_slow(&self) -> bool {
+        self.too_slow.load(Ordering::Relaxed)
     }
 
     pub(crate) fn failed(&self, error: BackendError) {
@@ -146,6 +150,18 @@ impl Shared {
         self.fallback.store(TOO_SLOW, Ordering::Relaxed);
     }
 
+    pub(crate) fn panicked(&self) {
+        self.fallback.store(PANICKED, Ordering::Relaxed);
+    }
+
+    pub(crate) fn model_stopped(&self) {
+        self.model_stopped.store(true, Ordering::Relaxed);
+    }
+
+    fn has_stopped(&self) -> bool {
+        self.model_stopped.load(Ordering::Relaxed)
+    }
+
     fn fallback(&self) -> Option<Fallback> {
         let stored = self.fallback.load(Ordering::Relaxed);
         match stored & 0xffff_ffff {
@@ -154,6 +170,7 @@ impl Shared {
                 code: (stored >> 32) as u32 as i32,
             })),
             BAD_OUTPUT => Some(Fallback::BadOutput),
+            PANICKED => Some(Fallback::Panicked),
             _ => Some(Fallback::TooSlow),
         }
     }

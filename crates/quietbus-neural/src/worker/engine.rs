@@ -1,5 +1,6 @@
 //! The worker thread's end: runs the models, and decides which one.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
 use rtrb::{Consumer, Producer};
@@ -9,12 +10,11 @@ use crate::backend::BackendError;
 use crate::hop::{HopModel, HOP};
 use crate::status::Shared;
 
-/// Late hops in a row after which the CPU takes over: 50 ms.
-pub(super) const MAX_LATE: u32 = 5;
-
 enum Trouble {
     Failed(BackendError),
     BadOutput,
+    TooSlow,
+    Panicked,
 }
 
 pub(super) struct Engine {
@@ -26,6 +26,8 @@ pub(super) struct Engine {
     accelerator: Box<dyn HopModel>,
     cpu: Box<dyn HopModel>,
     on_cpu: bool,
+    /// The CPU model panicked too, so no model is left.
+    stopped: bool,
     last: Option<Tag>,
     /// Hops until the model's delay has filled up with audio it has cleaned.
     unsettled: usize,
@@ -49,25 +51,35 @@ impl Engine {
             accelerator,
             cpu,
             on_cpu: false,
+            stopped: false,
             last: None,
             unsettled: 0,
             output: [0.0; HOP],
         }
     }
 
-    /// Handles one waiting hop. Returns false when there is none.
+    pub(super) fn has_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Handles one waiting hop. Returns false when there is none or no model is
+    /// left.
     pub(super) fn step(&mut self) -> bool {
-        if !self.on_cpu && self.shared.late_in_a_row() >= MAX_LATE {
-            self.shared.too_slow();
-            self.use_cpu();
+        if !self.on_cpu && self.shared.is_too_slow() {
+            self.recover(Trouble::TooSlow);
+        }
+        if self.stopped {
+            return false;
         }
         let Ok(hop) = self.hops.pop() else {
             return false;
         };
         self.follow(hop.tag);
         if self.shared.is_closed(hop.tag.sequence) {
-            self.model().skip_hop(&hop.audio);
             self.unsettled = self.settle_hops;
+            if let Err(trouble) = self.call(|model, _| model.skip_hop(&hop.audio)) {
+                self.recover(trouble);
+            }
             return true;
         }
         let usable = self.clean(&hop.audio);
@@ -90,7 +102,7 @@ impl Engine {
         if expected == Some(tag) {
             return;
         }
-        self.model().reset();
+        self.restart_model();
         // Right after a reset the model's delay holds silence, as it should.
         // After a gap it lacks audio that was really there.
         let after_reset = tag.sequence == tag.epoch;
@@ -100,17 +112,13 @@ impl Engine {
     /// Fills `self.output`. Returns false when it must not be heard.
     fn clean(&mut self, input: &[f32; HOP]) -> bool {
         if let Err(trouble) = self.run_model(input) {
-            if self.on_cpu {
-                self.restart_model();
+            let can_retry = !self.on_cpu;
+            self.recover(trouble);
+            if !can_retry {
                 return false;
             }
-            match trouble {
-                Trouble::Failed(error) => self.shared.failed(error),
-                Trouble::BadOutput => self.shared.bad_output(),
-            }
-            self.use_cpu();
-            if self.run_model(input).is_err() {
-                self.restart_model();
+            if let Err(trouble) = self.run_model(input) {
+                self.recover(trouble);
                 return false;
             }
         }
@@ -120,13 +128,7 @@ impl Engine {
     }
 
     fn run_model(&mut self, input: &[f32; HOP]) -> Result<(), Trouble> {
-        let model = if self.on_cpu {
-            &mut self.cpu
-        } else {
-            &mut self.accelerator
-        };
-        model
-            .process_hop(input, &mut self.output)
+        self.call(|model, output| model.process_hop(input, output))?
             .map_err(Trouble::Failed)?;
         if self.output.iter().all(|s| s.is_finite()) {
             Ok(())
@@ -135,21 +137,48 @@ impl Engine {
         }
     }
 
-    fn use_cpu(&mut self) {
-        self.on_cpu = true;
+    /// Makes the model usable again after trouble, or moves on to the next one.
+    fn recover(&mut self, trouble: Trouble) {
+        if self.on_cpu {
+            if matches!(trouble, Trouble::Panicked) {
+                self.stopped = true;
+                self.shared.model_stopped();
+                return;
+            }
+        } else {
+            match trouble {
+                Trouble::Failed(error) => self.shared.failed(error),
+                Trouble::BadOutput => self.shared.bad_output(),
+                Trouble::TooSlow => self.shared.too_slow(),
+                Trouble::Panicked => self.shared.panicked(),
+            }
+            self.on_cpu = true;
+        }
         self.restart_model();
     }
 
     fn restart_model(&mut self) {
-        self.model().reset();
         self.unsettled = self.settle_hops;
+        if let Err(trouble) = self.call(|model, _| model.reset()) {
+            self.recover(trouble);
+        }
     }
 
-    fn model(&mut self) -> &mut dyn HopModel {
-        if self.on_cpu {
+    /// Every call into a model goes through here, because a panic must not end
+    /// the thread. A model that panicked is never called again.
+    fn call<R>(
+        &mut self,
+        work: impl FnOnce(&mut dyn HopModel, &mut [f32; HOP]) -> R,
+    ) -> Result<R, Trouble> {
+        if self.stopped {
+            return Err(Trouble::Panicked);
+        }
+        let model = if self.on_cpu {
             &mut *self.cpu
         } else {
             &mut *self.accelerator
-        }
+        };
+        let output = &mut self.output;
+        catch_unwind(AssertUnwindSafe(|| work(model, output))).map_err(|_| Trouble::Panicked)
     }
 }
