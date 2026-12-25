@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use quietbus_core::denoise::NeuralModel;
-use quietbus_core::platform::OutputTarget;
-use quietbus_mixer::{Mixer, StripId};
+use quietbus_core::platform::{MicPermission, OutputTarget};
+use quietbus_mixer::{Condition, Mixer, StripId};
 use quietbus_ui::engine::Engine;
 use quietbus_ui::fake::{FakeNoise, FakePlatform};
 use quietbus_ui::strip::Controls;
@@ -26,14 +26,24 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    let rig = starting_rig(|_| {});
+    assert!(rig.desk.settle());
+    rig.draw();
+    rig
+}
+
+/// A window whose mixer has not reported yet. `prepare` runs on its thread.
+fn starting_rig(prepare: impl FnOnce(&mut Mixer) + Send + 'static) -> Rig {
     let screen = Screen::install(PhysicalSize::new(980, 740), 1.0);
     let platform = FakePlatform::default();
     let fake = platform.clone();
-    let engine =
-        Engine::start(move || Mixer::new(Box::new(fake), Arc::new(FakeNoise::default()), None));
+    let engine = Engine::start(move || {
+        let mut mixer = Mixer::new(Box::new(fake), Arc::new(FakeNoise::default()), None);
+        prepare(&mut mixer);
+        mixer
+    });
     let desk = DeskWindow::new(engine.unwrap()).unwrap();
     desk.show().unwrap();
-    assert!(desk.settle());
     let rig = Rig {
         screen,
         platform,
@@ -53,6 +63,13 @@ impl Rig {
     }
 
     fn press(&self, x: f32, y: f32) {
+        self.click(x, y);
+        assert!(self.desk.settle());
+        self.draw();
+    }
+
+    /// Presses without waiting for the mixer.
+    fn click(&self, x: f32, y: f32) {
         let position = LogicalPosition::new(x, y);
         let button = PointerEventButton::Left;
         for event in [
@@ -65,8 +82,6 @@ impl Rig {
                 .dispatch_event_with_result(event)
                 .unwrap();
         }
-        assert!(self.desk.settle());
-        self.draw();
     }
 
     /// Runs `read` on the mixer thread and returns what it found.
@@ -121,11 +136,16 @@ fn pressing_the_window_changes_the_sound() {
 fn the_mic_list_switches_the_input() {
     let rig = rig();
     rig.ask(|mixer| mixer.set_mic_on(true));
-    // Open the list, then press its third line, the built-in microphone.
+    // Open the list, then press the built-in microphone on its fourth line.
     rig.press(225.0, 85.0);
-    rig.press(225.0, 171.0);
+    rig.press(225.0, 198.0);
     let route = rig.platform.last_route().unwrap();
     assert_eq!(route.input.0, "built-in");
+    assert!(!rig.ask(|mixer| mixer.snapshot().mic.follows_default));
+    // The first line goes back to whatever the system uses.
+    rig.press(225.0, 85.0);
+    rig.press(225.0, 117.0);
+    assert!(rig.ask(|mixer| mixer.snapshot().mic.follows_default));
 }
 
 #[test]
@@ -201,4 +221,68 @@ fn an_output_can_be_picked_for_the_apps() {
     rig.press(700.0, 85.0);
     let chosen = rig.ask(|mixer| mixer.snapshot().output);
     assert!(matches!(chosen, OutputTarget::Device { id, .. } if id == outputs[0].id));
+}
+
+#[test]
+fn one_press_turns_off_a_mic_that_has_a_problem() {
+    let rig = rig();
+    rig.platform.set_permission(MicPermission::Denied);
+    rig.press(316.0, 27.0);
+    let mic = rig.ask(|mixer| mixer.snapshot().mic);
+    assert!(mic.is_on && matches!(mic.strip.condition, Condition::Problem(_)));
+    rig.press(316.0, 27.0);
+    assert!(!rig.ask(|mixer| mixer.snapshot().mic.is_on));
+    // It must not go live by itself once the problem is gone.
+    rig.platform.set_permission(MicPermission::Granted);
+    rig.ask(|mixer| mixer.tick());
+    assert_eq!(rig.platform.mic_starts(), 0);
+}
+
+#[test]
+fn one_press_turns_off_app_mixing_that_has_a_problem() {
+    let rig = rig();
+    rig.platform.need_app_cable();
+    rig.press(934.0, 27.0);
+    let state = rig.ask(|mixer| mixer.snapshot());
+    assert!(state.apps_on && state.apps_problem.is_some());
+    rig.press(934.0, 27.0);
+    assert!(!rig.ask(|mixer| mixer.snapshot().apps_on));
+}
+
+#[test]
+fn a_second_press_cancels_a_mic_that_is_still_opening() {
+    let rig = rig();
+    rig.platform.open_slowly(Duration::from_millis(300));
+    rig.click(316.0, 27.0);
+    rig.click(316.0, 27.0);
+    assert!(!rig.ask(|mixer| mixer.snapshot().mic.is_on));
+}
+
+#[test]
+fn presses_before_the_first_report_change_nothing() {
+    let rig = starting_rig(|mixer| {
+        mixer.set_mic_on(true);
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    rig.click(316.0, 27.0);
+    assert!(rig.ask(|mixer| mixer.snapshot().mic.is_on));
+}
+
+#[test]
+fn a_slow_mixer_is_admitted_and_a_message_can_be_closed() {
+    let rig = rig();
+    rig.platform.open_slowly(Duration::from_millis(2_500));
+    rig.click(316.0, 27.0);
+    rig.play(30);
+    assert!(rig.desk.notice().starts_with("Still working"));
+    assert!(rig.desk.settle());
+    rig.play(2);
+    assert_eq!(rig.desk.notice(), "");
+
+    rig.desk.with_mixer(|_| panic!("a test crash"));
+    rig.play(25);
+    assert!(rig.desk.notice().contains("fault"));
+    rig.click(936.0, 492.0);
+    rig.play(25);
+    assert_eq!(rig.desk.notice(), "");
 }

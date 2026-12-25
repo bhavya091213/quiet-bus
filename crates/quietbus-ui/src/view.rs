@@ -1,7 +1,7 @@
 //! Turns the mixer's state into what the window shows. Draws nothing itself.
 
 use quietbus_core::denoise::{ComputeTarget, NeuralModel};
-use quietbus_core::platform::{OutputTarget, StreamStats};
+use quietbus_core::platform::OutputTarget;
 use quietbus_mixer::{
     AppSnapshot, Condition, MicSnapshot, Preset, Room, Snapshot, StripConfig, StripId,
     StripSnapshot,
@@ -17,6 +17,43 @@ use crate::strip::{decibels, Controls, Effect, KNOBS};
 pub const MIC_KEY: i32 = 0;
 /// First line of the output list.
 pub const FOLLOW_SYSTEM: &str = "System output";
+/// First line of the microphone list.
+pub const FOLLOW_SYSTEM_MIC: &str = "System microphone";
+
+/// Presses the mixer has not confirmed yet. Until it does, sound can still go
+/// out, so nothing may be shown as off or muted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pending {
+    /// The mic was asked to go on or off.
+    pub mic: Option<bool>,
+    /// App mixing was asked to go on or off.
+    pub apps: Option<bool>,
+    /// Keys of strips that were asked to be silent.
+    pub mutes: Vec<i32>,
+}
+
+/// What a main switch shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switch {
+    /// Working, or not yet confirmed as off.
+    pub is_lit: bool,
+    /// On, but nothing comes through yet.
+    pub is_armed: bool,
+}
+
+pub fn switch(is_on: bool, has_problem: bool, pending: Option<bool>) -> Switch {
+    let is_lit = pending == Some(false) || (pending.is_none() && is_on && !has_problem);
+    Switch {
+        is_lit,
+        is_armed: !is_lit && (is_on || pending == Some(true)),
+    }
+}
+
+/// Where a press on a main switch leads. Whatever is on, or may be about to
+/// be, goes off.
+pub fn pressed(is_on: bool, pending: Option<bool>) -> bool {
+    !is_on && pending.is_none()
+}
 
 pub fn app_key(number: usize) -> i32 {
     i32::try_from(number + 1).unwrap_or(i32::MAX)
@@ -41,7 +78,13 @@ pub fn config_mut(snapshot: &mut Snapshot, key: i32) -> Option<&mut StripConfig>
     Some(&mut app.strip.config)
 }
 
-fn strip_view(key: i32, name: &str, note: &str, strip: &StripSnapshot) -> StripView {
+fn strip_view(
+    key: i32,
+    name: &str,
+    note: &str,
+    strip: &StripSnapshot,
+    pending: &Pending,
+) -> StripView {
     let config = &strip.config;
     let problem = match &strip.condition {
         Condition::Problem(text) => text.as_str(),
@@ -55,6 +98,7 @@ fn strip_view(key: i32, name: &str, note: &str, strip: &StripSnapshot) -> StripV
         volume: config.volume(),
         volume_text: format!("{} dB", decibels(config.sound.output_gain_db)).into(),
         muted: config.is_muted(),
+        muting: config.is_muted() && pending.mutes.contains(&key),
         eq: config.is_on(Effect::Eq),
         deesser: config.is_on(Effect::DeEsser),
         compressor: config.is_on(Effect::Compressor),
@@ -62,12 +106,17 @@ fn strip_view(key: i32, name: &str, note: &str, strip: &StripSnapshot) -> StripV
     }
 }
 
-pub fn mic(mic: &MicSnapshot) -> StripView {
-    strip_view(MIC_KEY, "You", "", &mic.strip)
+pub fn mic(mic: &MicSnapshot, pending: &Pending) -> StripView {
+    strip_view(MIC_KEY, "You", "", &mic.strip, pending)
 }
 
 /// What to do next with the mic.
-pub fn mic_advice(mic: &MicSnapshot) -> String {
+pub fn mic_advice(mic: &MicSnapshot, pending: &Pending) -> String {
+    match pending.mic {
+        Some(false) => return "Turning off. Calls may still hear you.".into(),
+        Some(true) => return "Turning on.".into(),
+        None => {}
+    }
     match (&mic.strip.condition, &mic.virtual_mic) {
         (Condition::Running, Some(name)) => format!("Pick {name} as the mic in your call or game."),
         (Condition::Starting, _) => "Waiting for the microphone.".into(),
@@ -76,27 +125,57 @@ pub fn mic_advice(mic: &MicSnapshot) -> String {
     }
 }
 
-fn app(app: &AppSnapshot) -> StripView {
+/// Why the mic does not work. Empty while a press on its switch is pending.
+pub fn mic_problem(mic: &MicSnapshot, pending: &Pending) -> String {
+    match (&mic.strip.condition, pending.mic) {
+        (Condition::Problem(text), None) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Names for the microphone list; the system's choice comes first.
+pub fn mics(mic: &MicSnapshot) -> Vec<String> {
+    let inputs = mic.inputs.iter().map(|i| i.label.clone());
+    std::iter::once(FOLLOW_SYSTEM_MIC.into())
+        .chain(inputs)
+        .collect()
+}
+
+/// The microphone in use, and whether the system chose it.
+pub fn mic_input(mic: &MicSnapshot) -> String {
+    match &mic.input {
+        Some(input) if mic.follows_default => format!("{FOLLOW_SYSTEM_MIC}: {}", input.label),
+        Some(input) => input.label.clone(),
+        None => "No microphone".into(),
+    }
+}
+
+fn app(app: &AppSnapshot, pending: &Pending) -> StripView {
     let note = match (&app.strip.condition, app.is_playing) {
         (Condition::Running, true) => "Mixed by Quietbus",
         (Condition::Starting, _) => "Starting",
         (_, true) => "Playing",
         (_, false) => "Silent",
     };
-    strip_view(app_key(app.number), &app.name, note, &app.strip)
+    strip_view(app_key(app.number), &app.name, note, &app.strip, pending)
 }
 
 /// Strips of the apps that run now.
-pub fn apps(snapshot: &Snapshot) -> Vec<StripView> {
-    snapshot.apps.iter().map(app).collect()
+pub fn apps(snapshot: &Snapshot, pending: &Pending) -> Vec<StripView> {
+    let apps = snapshot.apps.iter();
+    apps.map(|a| app(a, pending)).collect()
 }
 
 /// The strip with this key, or the mic when its app has quit.
-pub fn adjusted(snapshot: &Snapshot, key: i32) -> (StripView, &StripConfig) {
+pub fn adjusted<'a>(
+    snapshot: &'a Snapshot,
+    key: i32,
+    pending: &Pending,
+) -> (StripView, &'a StripConfig) {
     let mut apps = snapshot.apps.iter();
     match apps.find(|a| app_key(a.number) == key) {
-        Some(found) => (app(found), &found.strip.config),
-        None => (mic(&snapshot.mic), &snapshot.mic.strip.config),
+        Some(found) => (app(found, pending), &found.strip.config),
+        None => (mic(&snapshot.mic, pending), &snapshot.mic.strip.config),
     }
 }
 
@@ -206,10 +285,15 @@ pub fn output(snapshot: &Snapshot) -> String {
     found.map_or("Unplugged output".into(), |d| d.name.clone())
 }
 
-pub fn delay(stats: Option<StreamStats>) -> String {
-    stats.map_or("Mic is off".into(), |s| {
-        format!("{:.0} ms from your mic to the call", s.latency_ms)
-    })
+pub fn delay(mic: &MicSnapshot, pending: &Pending) -> String {
+    match (pending.mic, mic.strip.stats, &mic.strip.condition) {
+        (Some(false), ..) => "Mic is turning off".into(),
+        (_, Some(s), _) => format!("{:.0} ms from your mic to the call", s.latency_ms),
+        (Some(true), ..) => "Mic is starting".into(),
+        _ if !mic.is_on => "Mic is off".into(),
+        (.., Condition::Problem(_)) => "Mic is on but not working".into(),
+        _ => "Mic is starting".into(),
+    }
 }
 
 /// Delay of what the user hears: the shared output plus the slowest app.
@@ -234,8 +318,9 @@ pub fn dropout_count(snapshot: &Snapshot) -> Option<u32> {
 }
 
 /// Trouble someone would hear, most useful first.
-pub fn dropouts(count: Option<u32>, noise_is_late: bool) -> String {
-    if noise_is_late {
+/// `noise_problem` explains missed blocks better than a slow computer does.
+pub fn dropouts(count: Option<u32>, misses_blocks: bool, noise_problem: Option<&str>) -> String {
+    if misses_blocks && noise_problem.is_none() {
         return "Noise removal cannot keep up. Pick a lighter model.".into();
     }
     match count {
@@ -265,6 +350,7 @@ mod tests {
     use super::*;
     use crate::engine::NoiseMenu;
     use crate::fake::{FakeNoise, FakePlatform};
+    use quietbus_core::platform::StreamStats;
     use quietbus_mixer::Mixer;
 
     fn mixer() -> Mixer {
@@ -296,9 +382,12 @@ mod tests {
     fn adjusting_falls_back_to_the_mic_when_an_app_quits() {
         let mut snapshot = mixer().snapshot();
         let key = app_key(snapshot.apps[0].number);
-        assert_eq!(adjusted(&snapshot, key).0.name, "Discord");
+        assert_eq!(
+            adjusted(&snapshot, key, &Pending::default()).0.name,
+            "Discord"
+        );
         snapshot.apps.remove(0);
-        assert_eq!(adjusted(&snapshot, key).0.key, MIC_KEY);
+        assert_eq!(adjusted(&snapshot, key, &Pending::default()).0.key, MIC_KEY);
         assert_eq!(strip_id(&snapshot, key), None);
     }
 
@@ -311,11 +400,60 @@ mod tests {
             })
         };
         let mut snapshot = mixer().snapshot();
-        assert_eq!(dropouts(dropout_count(&snapshot), false), "");
+        assert_eq!(dropouts(dropout_count(&snapshot), false, None), "");
         snapshot.apps[0].strip.stats = lossy(2, 5.0);
         snapshot.output_stats = lossy(1, 7.0);
-        assert_eq!(dropouts(dropout_count(&snapshot), false), "3 dropouts");
-        assert!(dropouts(Some(3), true).contains("lighter model"));
+        assert_eq!(
+            dropouts(dropout_count(&snapshot), false, None),
+            "3 dropouts"
+        );
+        assert!(dropouts(Some(3), true, None).contains("lighter model"));
+        assert_eq!(
+            dropouts(Some(3), true, Some("The model failed.")),
+            "3 dropouts"
+        );
         assert_eq!(app_delay(&snapshot), "You hear apps 12 ms late");
+    }
+
+    #[test]
+    fn nothing_looks_off_before_the_mixer_confirms_it() {
+        let mut mixer = mixer();
+        mixer.set_mic_on(true);
+        let mut snapshot = mixer.snapshot();
+        snapshot.mic.strip.config = snapshot.mic.strip.config.with_mute(true);
+        let pending = Pending {
+            mic: Some(false),
+            mutes: vec![MIC_KEY],
+            ..Pending::default()
+        };
+        assert!(mic(&snapshot.mic, &pending).muting);
+        assert!(switch(true, true, pending.mic).is_lit);
+        assert!(mic_advice(&snapshot.mic, &pending).starts_with("Turning off"));
+        assert_eq!(delay(&snapshot.mic, &pending), "Mic is turning off");
+        let done = Pending::default();
+        assert!(!mic(&snapshot.mic, &done).muting);
+        mixer.set_mic_on(false);
+        assert_eq!(delay(&mixer.snapshot().mic, &done), "Mic is off");
+    }
+
+    #[test]
+    fn a_mic_with_a_problem_looks_armed_and_not_off() {
+        let platform = FakePlatform::default();
+        platform.remove_virtual_mic();
+        let mut mixer = Mixer::new(Box::new(platform), Arc::new(FakeNoise::default()), None);
+        mixer.set_mic_on(true);
+        let mic = mixer.snapshot().mic;
+        let done = Pending::default();
+        assert!(!mic_problem(&mic, &done).is_empty());
+        assert!(switch(mic.is_on, true, None).is_armed);
+        assert_eq!(delay(&mic, &done), "Mic is on but not working");
+    }
+
+    #[test]
+    fn a_press_turns_off_whatever_is_on_or_undecided() {
+        assert!(pressed(false, None));
+        for (is_on, pending) in [(true, None), (false, Some(true)), (true, Some(false))] {
+            assert!(!pressed(is_on, pending));
+        }
     }
 }

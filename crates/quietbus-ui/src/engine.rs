@@ -4,7 +4,7 @@
 //! The window sends changes and later picks up what they led to. It never waits
 //! for the mixer, except briefly when quitting.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -96,6 +96,8 @@ struct Board {
     state: Mutex<Option<State>>,
     levels: Mutex<Levels>,
     is_watched: AtomicBool,
+    /// How many changes are done, also before a state shows them.
+    applied: AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -106,6 +108,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Engine {
     changes: Option<Sender<Change>>,
     sent: u64,
+    /// How many changes were done when the mixer last made progress, and when.
+    progress: (u64, Instant),
     board: Arc<Board>,
     thread: Option<JoinHandle<()>>,
     has_ended: Receiver<()>,
@@ -132,6 +136,7 @@ impl Engine {
         Ok(Self {
             changes: Some(changes),
             sent: 0,
+            progress: (0, Instant::now()),
             board,
             thread: Some(thread),
             has_ended,
@@ -144,10 +149,22 @@ impl Engine {
         &mut self,
         change: impl FnOnce(&mut Mixer) -> Result<(), String> + Send + 'static,
     ) {
+        // Time spent with nothing to do is not time spent waiting.
+        self.waited();
         let sender = self.changes.as_ref();
         if sender.is_some_and(|s| s.send(Box::new(change)).is_ok()) {
             self.sent += 1;
         }
+    }
+
+    /// How long the mixer has been stuck on one piece of work while changes
+    /// wait. Zero when none do.
+    pub fn waited(&mut self) -> Duration {
+        let applied = self.board.applied.load(Ordering::Relaxed);
+        if applied == self.sent || applied != self.progress.0 {
+            self.progress = (applied, Instant::now());
+        }
+        self.progress.1.elapsed()
     }
 
     /// The newest state, once. A state from before the last change is dropped,
@@ -225,6 +242,7 @@ fn work(mut mixer: Mixer, inbox: &Receiver<Change>, board: &Board) {
                 for change in std::iter::once(first).chain(inbox.try_iter()) {
                     refusal = change(&mut mixer).err();
                     applied += 1;
+                    board.applied.store(applied, Ordering::Relaxed);
                 }
                 has_news = true;
             }

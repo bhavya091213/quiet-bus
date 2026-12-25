@@ -34,9 +34,10 @@ component Volume inherits HorizontalLayout {
     VerticalLayout {
         alignment: start;
         LampButton {
-            text: "Mute";
-            hint: "Mute " + root.strip.name;
-            on: root.strip.muted;
+            text: root.strip.muting ? "Muting" : "Mute";
+            hint: self.text + " " + root.strip.name;
+            on: root.strip.muted && !root.strip.muting;
+            armed: root.strip.muting;
             solid: true;
             lamp: Theme.stop;
             lit-text: Theme.chalk;
@@ -91,13 +92,27 @@ export component MicColumn inherits Rectangle {
         alignment: start;
         HorizontalLayout {
             Label { text: "They hear"; font-size: 21px; font-weight: 600; horizontal-stretch: 1; }
-            LampButton { text: "Send my mic"; solid: true; on: Desk.mic-on && Desk.mic.problem == ""; pressed => { Desk.toggle-mic(); } }
+            LampButton {
+                text: Desk.mic-stopping ? "Turning off" : "Send my mic";
+                solid: true;
+                on: Desk.mic-on;
+                armed: Desk.mic-armed;
+                pressed => { Desk.toggle-mic(); }
+            }
         }
-        Label {
-            text: Desk.mic.problem != "" ? Desk.mic.problem : Desk.mic-advice;
-            color: Desk.mic.problem != "" ? Theme.lamp : Theme.chalk-dim;
-            font-size: Theme.small;
-            wrap: word-wrap;
+        HorizontalLayout {
+            spacing: 8px;
+            Label {
+                text: Desk.mic-problem != "" ? Desk.mic-problem : Desk.mic-advice;
+                color: Desk.mic-problem != "" ? Theme.lamp : Theme.chalk-dim;
+                font-size: Theme.small;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if Desk.mic-problem != "": VerticalLayout {
+                alignment: start;
+                LampButton { text: "Try again"; hint: "Try the microphone again"; is-switch: false; pressed => { Desk.retry-mic(); } }
+            }
         }
         HorizontalLayout {
             spacing: 8px;
