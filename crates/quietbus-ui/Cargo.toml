@@ -32,7 +32,7 @@ slint = { version = "~1.19", default-features = false, features = ["std", "compa
 [target.'cfg(target_os = "macos")'.dependencies]
 quietbus-macos = { workspace = true, optional = true }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColorSpace", "NSResponder", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSImage", "NSResponder", "NSStatusBarButton", "NSView", "NSWindow"] }
 
 [target.'cfg(windows)'.dependencies]
 quietbus-windows = { workspace = true, optional = true }

@@ -7,6 +7,7 @@ mod app;
 pub mod cpu;
 pub mod engine;
 pub mod fake;
+mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod meter;
