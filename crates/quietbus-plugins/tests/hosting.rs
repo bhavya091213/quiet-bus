@@ -11,7 +11,7 @@ use common::effect;
 use quietbus_core::platform::StreamFormat;
 use quietbus_core::processor::BlockProcessor;
 use quietbus_plugins::host::{PluginError, PluginInstance};
-use quietbus_plugins::{Fault, PluginRack, RackEvent};
+use quietbus_plugins::{Fault, LiveChain, PluginRack, RackEvent};
 
 struct CountingAllocator;
 
@@ -26,6 +26,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        ALLOCATIONS.with(|n| n.set(n.get() + 1));
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -292,6 +293,23 @@ fn processing_never_allocates() {
         rack.set_bypass(ids[0], round % 2 == 0).unwrap();
         let before = ALLOCATIONS.with(Cell::get);
         chain.process(&mut block);
+        assert_eq!(ALLOCATIONS.with(Cell::get), before);
+    }
+}
+
+#[test]
+fn replacing_a_live_chain_neither_allocates_nor_frees() {
+    let format = StreamFormat {
+        sample_rate: 48_000.0,
+        channels: 2,
+    };
+    let empty = || PluginRack::new().prepare(format).ok().unwrap();
+    let (mut live, feed) = LiveChain::new(empty());
+    let mut block = vec![0.1; 256];
+    for _ in 0..10 {
+        assert!(feed.offer(empty()).is_ok());
+        let before = ALLOCATIONS.with(Cell::get);
+        live.process(&mut block);
         assert_eq!(ALLOCATIONS.with(Cell::get), before);
     }
 }

@@ -1,4 +1,4 @@
-//! Mono microphone path: noise removal, then the channel strip.
+//! Mono microphone path: noise removal, an optional insert, then the channel strip.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -43,6 +43,7 @@ impl std::error::Error for MicChainError {}
 /// the same delay, so nothing is skipped or repeated.
 pub struct MicChain {
     denoise: Option<DenoiseStage>,
+    insert: Option<Box<dyn BlockProcessor>>,
     strip: ChannelStrip,
     failures: Arc<AtomicU32>,
 }
@@ -69,9 +70,20 @@ impl MicChain {
         let failures = Arc::new(AtomicU32::new(0));
         Ok(Self {
             denoise: denoiser.map(|d| DenoiseStage::new(d, sample_rate, Arc::clone(&failures))),
+            insert: None,
             strip,
             failures,
         })
+    }
+
+    /// Runs a mono processor, such as the user's plugins, after noise removal
+    /// and before the strip with its limiter. Its delay counts.
+    #[must_use]
+    pub fn with_insert(self, insert: Box<dyn BlockProcessor>) -> Self {
+        Self {
+            insert: Some(insert),
+            ..self
+        }
     }
 
     /// Counts blocks that fell back to the raw mic. The UI can read it any time.
@@ -88,12 +100,16 @@ impl BlockProcessor for MicChain {
                 stage.process(block);
             }
         }
+        if let Some(insert) = &mut self.insert {
+            insert.process(mono);
+        }
         self.strip.process(mono);
     }
 
     fn latency_frames(&self) -> usize {
         let denoise = self.denoise.as_ref().map_or(0, |s| s.dry_delay.len());
-        denoise + self.strip.latency_frames()
+        let insert = self.insert.as_ref().map_or(0, |i| i.latency_frames());
+        denoise + insert + self.strip.latency_frames()
     }
 }
 
@@ -246,6 +262,29 @@ mod tests {
             .map(|n| (audio[n] - sanitise(input[n - delay])).abs())
             .fold(0.0, f32::max);
         (worst, chain.failures.load(Ordering::Relaxed))
+    }
+
+    /// Ten times louder, and claims a delay.
+    struct Loud;
+
+    impl BlockProcessor for Loud {
+        fn process(&mut self, interleaved: &mut [f32]) {
+            interleaved.iter_mut().for_each(|s| *s *= 10.0);
+        }
+        fn latency_frames(&self) -> usize {
+            100
+        }
+    }
+
+    #[test]
+    fn an_insert_is_limited_and_its_delay_counts() {
+        let plain = chain(None).latency_frames();
+        let mut chain = chain(Some(Fake::boxed(None))).with_insert(Box::new(Loud));
+        assert_eq!(chain.latency_frames(), plain + DELAY + 100);
+        let mut audio = voice();
+        audio.chunks_mut(BLOCK).for_each(|b| chain.process(b));
+        let peak = audio.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        assert!((0.5..=1.0).contains(&peak), "{peak}");
     }
 
     #[test]
