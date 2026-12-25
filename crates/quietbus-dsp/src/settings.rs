@@ -168,7 +168,8 @@ impl SharedSettings {
             std::array::from_fn(|i| f32::from_bits(self.values[i].load(Ordering::Relaxed)));
         fence(Ordering::Acquire);
         let unchanged = self.version.load(Ordering::Relaxed) == version;
-        (version % 2 == 0 && unchanged).then(|| (version, StripSettings::from_array(values)))
+        (version.is_multiple_of(2) && unchanged)
+            .then(|| (version, StripSettings::from_array(values)))
     }
 
     pub(crate) fn version(&self) -> u32 {

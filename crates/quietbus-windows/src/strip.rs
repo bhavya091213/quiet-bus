@@ -258,6 +258,7 @@ impl Feed {
             output_rate: MIC_SAMPLE_RATE,
             channels: 2,
             target_ms: bridge_target_ms(capture.period_ms()),
+            input_block: capture.period_frames() as usize,
             max_block: bridge_block(
                 (capture.period_frames(), capture.sample_rate()),
                 (OUTPUT_BLOCK, output_rate),

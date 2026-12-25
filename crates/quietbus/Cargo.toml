@@ -11,7 +11,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ctrlc = "3.5"
 quietbus-core.workspace = true
+quietbus-dsp.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 quietbus-macos.workspace = true

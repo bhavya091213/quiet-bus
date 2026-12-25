@@ -1,0 +1,406 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Ruler } from "theme.slint";
+
+export component Label inherits Text {
+    color: Theme.chalk;
+    font-family: Theme.font;
+    font-size: Theme.text;
+    font-weight: 500;
+}
+
+// Takes clicks, Space and Return, and shows keyboard focus.
+component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    out property <bool> over: area.has-hover && root.enabled;
+    out property <bool> focused: focus.has-focus;
+    callback pressed();
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.pressed();
+                return accept;
+            }
+            reject
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.pressed(); }
+    }
+}
+
+// A desk button. A switch has a small lamp; `solid` lights the whole key, for
+// the few states that matter from across the room.
+export component LampButton {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> is-switch: true;
+    in property <bool> solid;
+    // Switched on but not working: an outline instead of a lit lamp.
+    in property <bool> armed;
+    in property <bool> enabled: true;
+    in property <color> lamp: Theme.lamp;
+    in property <color> lit-text: Theme.ink;
+    in property <string> hint;
+    property <bool> filled: root.solid && root.on;
+    property <length> lamp-room: root.is-switch && !root.solid ? 13px : 0px;
+    callback pressed();
+    height: 26px;
+    min-width: label.preferred-width + root.lamp-room + 18px;
+    preferred-width: self.min-width;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.hint == "" ? root.text : root.hint;
+    accessible-checkable: root.is-switch;
+    accessible-checked: root.on || root.armed;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.pressed(); }
+    Rectangle {
+        border-radius: 3px;
+        border-width: press.focused || root.armed ? 2px : 0px;
+        border-color: press.focused ? Theme.chalk : root.lamp;
+        background: root.filled ? root.lamp : press.over ? Theme.key-over : Theme.key;
+        opacity: root.enabled ? 1 : 0.55;
+        label := Label {
+            x: (parent.width - self.width + root.lamp-room) / 2;
+            text: root.text;
+            font-size: Theme.small;
+            font-weight: 600;
+            color: root.filled ? root.lit-text : Theme.chalk;
+        }
+        if root.lamp-room > 0: Rectangle {
+            x: label.x - 13px;
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            background: root.on ? root.lamp : Theme.trough;
+        }
+    }
+    press := Pressable {
+        enabled: root.enabled;
+        pressed => { root.pressed(); }
+    }
+}
+
+// A strip's name on white console tape. Pressing it picks the strip to adjust.
+export component Tape {
+    in property <string> name;
+    in property <bool> selected;
+    callback pressed();
+    height: 26px;
+    accessible-role: button;
+    accessible-label: "Adjust " + root.name;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.pressed(); }
+    Rectangle {
+        background: press.over || root.selected ? Theme.tape : Theme.tape.darker(12%);
+        border-width: press.focused ? 2px : 0px;
+        border-color: Theme.lamp;
+        Label {
+            x: 9px;
+            width: parent.width - 18px;
+            text: root.name;
+            color: Theme.ink;
+            font-weight: 600;
+            overflow: elide;
+        }
+    }
+    press := Pressable { pressed => { root.pressed(); } }
+}
+
+// Dragging and arrow keys for anything that slides.
+component Slide inherits Rectangle {
+    in property <float> value;
+    in property <length> cap;
+    in property <bool> enabled: true;
+    out property <bool> focused: focus.has-focus;
+    callback moved(float);
+    callback reset();
+    function go(to: float) { root.moved(clamp(to, 0, 1)); }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.go(root.value - 0.02);
+                return accept;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.go(root.value + 0.02);
+                return accept;
+            }
+            reject
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        property <float> under: (self.mouse-x - root.cap / 2) / (root.width - root.cap);
+        moved => { root.go(self.under); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.go(self.under);
+            }
+        }
+        double-clicked => { root.reset(); }
+    }
+}
+
+// The fader rides in its own meter: level and volume share one ruler.
+export component Fader {
+    in property <string> name;
+    in property <string> value-text;
+    in property <float> value;
+    in property <float> level;
+    callback moved(float);
+    height: 34px;
+    min-width: 120px;
+    property <length> cap: 12px;
+    property <length> travel: self.width - self.cap;
+    accessible-role: slider;
+    accessible-label: root.name + " volume";
+    accessible-value: root.value-text;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+    accessible-action-increment => { root.moved(min(1, root.value + 0.02)); }
+    accessible-action-decrement => { root.moved(max(0, root.value - 0.02)); }
+
+    Rectangle {
+        y: 4px;
+        height: 18px;
+        border-radius: 2px;
+        background: Theme.trough;
+        Rectangle {
+            x: root.cap / 2;
+            y: 4px;
+            height: 10px;
+            width: root.travel * min(root.level, Ruler.zero);
+            background: Theme.lamp;
+        }
+        Rectangle {
+            x: root.cap / 2 + root.travel * Ruler.zero;
+            y: 4px;
+            height: 10px;
+            width: root.travel * max(0, root.level - Ruler.zero);
+            background: Theme.stop.brighter(20%);
+        }
+    }
+    for mark in Ruler.marks: Rectangle {
+        x: root.cap / 2 + root.travel * mark - 0.5px;
+        y: 25px;
+        width: 1px;
+        height: mark == Ruler.zero ? 8px : 4px;
+        background: mark == Ruler.zero ? Theme.chalk : Theme.chalk-dim.with-alpha(0.6);
+    }
+    Rectangle {
+        x: root.travel * root.value;
+        y: 0;
+        width: root.cap;
+        height: 26px;
+        border-radius: 2px;
+        background: Theme.tape;
+        border-width: slide.focused ? 2px : 1px;
+        border-color: slide.focused ? Theme.lamp : Theme.ink;
+        Rectangle { width: 2px; height: 16px; background: Theme.ink; }
+    }
+    slide := Slide {
+        value: root.value;
+        cap: root.cap;
+        moved(to) => { root.moved(to); }
+        reset => { root.moved(Ruler.zero); }
+    }
+}
+
+// A labelled value with a thin slider.
+export component Knob {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> value;
+    in property <float> centre;
+    in property <bool> enabled: true;
+    in property <bool> live: true;
+    callback moved(float);
+    height: 34px;
+    min-width: 100px;
+    property <length> cap: 8px;
+    property <length> travel: self.width - self.cap;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.moved(min(1, root.value + 0.02)); }
+    accessible-action-decrement => { root.moved(max(0, root.value - 0.02)); }
+    opacity: root.enabled ? 1 : 0.55;
+
+    Label {
+        x: 0; y: 0;
+        text: root.label;
+        font-size: Theme.small;
+        color: Theme.chalk-dim;
+    }
+    Label {
+        x: parent.width - self.width; y: 0;
+        text: root.value-text;
+        font-size: Theme.small;
+    }
+    Rectangle {
+        y: 23px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.trough;
+        Rectangle {
+            x: root.cap / 2 + root.travel * min(root.value, root.centre);
+            width: root.travel * abs(root.value - root.centre);
+            background: root.live ? Theme.lamp : Theme.chalk-dim.with-alpha(0.5);
+        }
+    }
+    Rectangle {
+        x: root.travel * root.value;
+        y: 18px;
+        width: root.cap;
+        height: 14px;
+        border-radius: 2px;
+        background: Theme.tape;
+        border-width: slide.focused ? 2px : 0px;
+        border-color: Theme.lamp;
+    }
+    slide := Slide {
+        y: 14px;
+        height: 20px;
+        value: root.value;
+        cap: root.cap;
+        enabled: root.enabled;
+        moved(to) => { root.moved(to); }
+    }
+}
+
+// One line of a pick-one list, with a lamp in front.
+export component Choice {
+    in property <string> label;
+    in property <string> note;
+    in property <string> detail;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback pressed();
+    height: 25px;
+    accessible-role: radio-button;
+    accessible-label: root.label + ". " + root.note + ". " + root.detail;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.pressed(); }
+    Rectangle {
+        border-radius: 3px;
+        background: press.over ? Theme.key-over : transparent;
+        border-width: press.focused ? 2px : 0px;
+        border-color: Theme.chalk;
+    }
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 8px;
+        opacity: root.enabled ? 1 : 0.55;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: root.selected ? Theme.lamp : Theme.trough;
+            }
+        }
+        Label { text: root.label; vertical-alignment: center; font-weight: root.selected ? 600 : 500; }
+        Label {
+            text: root.note;
+            vertical-alignment: center;
+            font-size: Theme.small;
+            color: Theme.chalk-dim;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Label { text: root.detail; vertical-alignment: center; font-size: Theme.small; }
+    }
+    press := Pressable {
+        enabled: root.enabled;
+        pressed => { root.pressed(); }
+    }
+}
+
+// A button that opens a list. Long lists scroll.
+export component Picker {
+    // Twelve rows fit below every picker in the smallest window.
+    property <length> row-height: 27px;
+    property <length> list-height: min(root.options.length, 12) * root.row-height;
+    in property <string> text;
+    in property <[string]> options;
+    in property <string> hint;
+    callback picked(int);
+    height: 26px;
+    accessible-role: combobox;
+    accessible-label: root.hint;
+    accessible-value: root.text;
+    accessible-action-expand => { list.show(); }
+    Rectangle {
+        border-radius: 3px;
+        background: press.over ? Theme.key-over : Theme.key;
+        border-width: press.focused ? 2px : 0px;
+        border-color: Theme.chalk;
+        Label {
+            x: 9px;
+            width: parent.width - 34px;
+            text: root.text;
+            overflow: elide;
+        }
+        // A small wedge, drawn from bars: the software renderer needs no path.
+        for step in 4: Rectangle {
+            x: parent.width - 18px + step * 1px;
+            y: 11px + step * 1px;
+            width: 8px - step * 2px;
+            height: 1px;
+            background: Theme.chalk;
+        }
+    }
+    press := Pressable { pressed => { list.show(); } }
+    list := PopupWindow {
+        y: root.height + 2px;
+        width: root.width;
+        height: root.list-height + 6px;
+        Rectangle {
+            background: Theme.trough;
+            border-radius: 3px;
+            rows := ScrollView {
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: root.list-height;
+                content-width: self.visible-width;
+                content-height: root.options.length * root.row-height;
+                for option[i] in root.options: Rectangle {
+                    y: i * root.row-height;
+                    height: root.row-height;
+                    border-radius: 2px;
+                    background: row.over || row.focused ? Theme.key : transparent;
+                    accessible-role: list-item;
+                    accessible-label: option;
+                    accessible-action-default => { root.picked(i); }
+                    Label { x: 7px; width: parent.width - 14px; text: option; overflow: elide; }
+                    // Keeps the row in sight when the keyboard moves through.
+                    property <bool> focused: row.focused;
+                    changed focused => {
+                        if (self.focused) {
+                            rows.content-y = clamp(rows.content-y, root.list-height - self.y - self.height, -self.y);
+                        }
+                    }
+                    row := Pressable {
+                        pressed => {
+                            root.picked(i);
+                            list.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

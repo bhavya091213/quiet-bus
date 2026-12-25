@@ -8,17 +8,62 @@ delay, CPU, energy or dropouts, and record the command and machine.
 
 ## Where the time goes
 
-Measured on an Apple M5 Max, release build, 48 kHz, best of 7 runs:
+Measured on an Apple M5 Max, release build, 48 kHz. The figures are CPU
+instructions per frame of audio (one sample on each channel). Unlike timings,
+they barely change when the machine is busy.
 
-| Work | Share of one core |
-|---|---|
-| Stereo filters and limiter | 0.11% |
-| Stereo, every effect | 0.24% |
-| Mono, every effect, 64-frame blocks | 0.20% |
+| Work | Before | After |
+|---|---|---|
+| Stereo, rumble filter and limiter (`default`) | 415 | 44 |
+| Stereo, every effect, flat EQ (`all`) | 820 | 169 |
+| Stereo, every effect and EQ band (`eq`) | 819 | 208 |
+| Stereo, the same with the limiter working (`loud`) | 819 | 285 |
+| Stereo, the same with a knob always moving (`drag`) | 831 | 230 |
+| Mono, 64-frame blocks, rumble filter and limiter | 330 | 37 |
+| Mono, 64-frame blocks, every effect, flat EQ | 661 | 163 |
 
-Building for the exact chip (`-C target-cpu=native`) was no faster: 0.27% for
-stereo with every effect. The effects are not the bottleneck, so keep the
-default build, which also runs on every Apple silicon Mac.
+"Before" is the strip with click-free changes, as frozen in
+`crates/quietbus-dsp/tests/reference`. To repeat a row, run this once with the
+scenario and once with `copy`, subtract, and divide by 28,800,000 frames:
+
+```bash
+cargo build --release -p quietbus-dsp --example bench
+/usr/bin/time -l target/release/examples/bench all 2 480 600   # stereo
+/usr/bin/time -l target/release/examples/bench all 1 64 600    # mono
+```
+
+What made it slow, and what changed:
+
+- Every effect ran one frame at a time and checked its glides, channel count and
+  bounds each time. Effects now take up to 32 frames and check once. Glides
+  still move on every sample.
+- Flat EQ bands did full filter work. They are now skipped once silent.
+- Dynamics called the library `log10` and `powf` for every frame. Short formulas
+  within 0.0001 dB replace them, and the compiler runs four at once with NEON.
+- The limiter searched its window even when nothing was loud. It now only delays
+  the audio until a peak passes the ceiling.
+
+There are no intrinsics. Fused multiply-add in the filters was tried and
+dropped: it cost more in stereo, a little less in mono, and was no more accurate.
+
+The sound is close to the old strip, not identical.
+`crates/quietbus-dsp/tests/same_sound.rs` checks the settings picked by hand in
+that file at 16, 48, 96 and 192 kHz. It allows this difference, as error level
+against signal level:
+
+- steady settings: -115 dB, from the short log and power formulas
+- changing settings: -95 dB, but -72 dB at 96 kHz and -60 dB at 192 kHz
+
+These are not limits for every setting. Random settings have wider limits, in
+`tests/random_settings`, and none for the worst case at 192 kHz. Changes are allowed more because the old filters were
+noisier there: a band moved back to 0 dB kept adding its own rounding noise for
+good, and now it goes silent.
+
+An earlier version without click-free changes took 0.11% of one core for stereo
+filters and limiter, and 0.24% with every effect. **Measure** the current share
+on a quiet machine on mains power. Building for the exact chip
+(`-C target-cpu=native`) was no faster then, so keep the default build, which
+also runs on every Apple silicon Mac.
 
 ## What to optimise, in order
 

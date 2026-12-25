@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use quietbus_core::denoise::DenoiseSettings;
 use quietbus_hip::HipBackend;
-use quietbus_neural::{
+use quietbus_rnnoise::{
     rnnoise_denoiser, BackendResult, RnnAccelerator, SelectError, SelectedDenoiser, WorkerStart,
 };
 
@@ -41,7 +41,7 @@ mod tests {
     use quietbus_core::mic_chain::MicChain;
     use quietbus_core::processor::BlockProcessor;
     use quietbus_dsp::{SharedSettings, StripSettings};
-    use quietbus_neural::{ActiveCompute, HOP};
+    use quietbus_rnnoise::{ActiveCompute, HOP};
 
     use super::*;
 

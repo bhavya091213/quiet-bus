@@ -1,0 +1,51 @@
+[package]
+name = "quietbus-ui"
+description = "The Quietbus mixer window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "quietbus-ui"
+path = "src/main.rs"
+required-features = ["app"]
+
+[features]
+default = ["app"]
+# The program itself. Without it the window library builds alone, which a Mac
+# can also lint for Windows: the neural models need the Windows SDK.
+app = ["dep:quietbus-noise", "dep:quietbus-macos", "dep:quietbus-windows"]
+
+[dependencies]
+quietbus-noise = { workspace = true, optional = true }
+quietbus-core.workspace = true
+quietbus-dsp.workspace = true
+quietbus-mixer.workspace = true
+quietbus-plugins = { path = "../quietbus-plugins" }
+cpu-time = "1"
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "system-tray", "unstable-winit-030"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+quietbus-macos = { workspace = true, optional = true }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSColorSpace", "NSControl", "NSGraphics", "NSImage", "NSPanel", "NSResponder", "NSStatusBarButton", "NSView", "NSWindow"] }
+
+[target.'cfg(windows)'.dependencies]
+quietbus-windows = { workspace = true, optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build = "~1.19"
+
+# Puts the icon into quietbus-ui.exe. Without its default features it reads no TOML.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
+[dev-dependencies]
+png = "0.18"

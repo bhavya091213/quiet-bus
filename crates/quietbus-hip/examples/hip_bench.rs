@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use quietbus_hip::rnnoise::Random;
 use quietbus_hip::{detect, HipBackend};
-use quietbus_neural::{CpuBackend, RnnBackend, FEATURES};
+use quietbus_rnnoise::{CpuBackend, RnnBackend, FEATURES};
 
 const HOP: Duration = Duration::from_millis(10);
 

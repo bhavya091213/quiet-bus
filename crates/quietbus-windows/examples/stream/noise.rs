@@ -6,7 +6,7 @@ use quietbus_core::denoise::{ComputeTarget, DenoiseSettings, NeuralModel};
 use quietbus_core::mic_chain::MicChain;
 use quietbus_core::platform::{PlatformError, ProcessorFactory};
 use quietbus_dsp::{SharedSettings, StripSettings};
-use quietbus_neural::DenoiserStatus;
+use quietbus_rnnoise::DenoiserStatus;
 use quietbus_windows::noise_removal;
 
 /// Where the noise removal ran. It follows a stream that opens again.

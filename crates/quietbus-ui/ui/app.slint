@@ -1,0 +1,246 @@
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { Theme, Ruler } from "theme.slint";
+import { Label, LampButton, Tape, Knob, Picker } from "controls.slint";
+import { Desk, StripView, KnobView, ChoiceView, PluginView, FoundView } from "desk.slint";
+import { MicColumn, AppRow } from "strips.slint";
+import { AddPanel } from "plugins.slint";
+
+export { Desk, Ruler, StripView, KnobView, ChoiceView, PluginView, FoundView }
+
+component KnobColumn inherits VerticalLayout {
+    in property <int> first;
+    in property <int> count;
+    in property <bool> on;
+    alignment: start;
+    spacing: 4px;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    for i in root.count: Knob {
+        property <KnobView> view: Desk.knobs[root.first + i];
+        label: self.view.label;
+        value-text: self.view.value;
+        value: self.view.position;
+        centre: self.view.centre;
+        live: root.on;
+        moved(to) => { Desk.knob(self.view.number, to); }
+    }
+}
+
+component EffectPanel inherits VerticalLayout {
+    in property <int> effect;
+    in property <string> name;
+    in property <bool> on;
+    in property <int> first;
+    in property <int> count;
+    // Sliders in a second column beside the first.
+    in property <int> more;
+    alignment: start;
+    spacing: 4px;
+    horizontal-stretch: root.more > 0 ? 2 : 1;
+    preferred-width: 0px;
+    HorizontalLayout {
+        alignment: start;
+        LampButton {
+            text: root.name;
+            on: root.on;
+            pressed => { Desk.effect(Desk.selected, root.effect); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 18px;
+        KnobColumn { first: root.first; count: root.count; on: root.on; }
+        if root.more > 0: KnobColumn { first: root.first + root.count; count: root.more; on: root.on; }
+    }
+}
+
+// The selected channel, as on a digital desk: one place to adjust any strip.
+component AdjustPanel inherits Rectangle {
+    background: Theme.selected;
+    VerticalLayout {
+        padding: 12px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 9px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 9px;
+            Label { text: "Adjusting"; vertical-alignment: center; font-size: 17px; font-weight: 600; }
+            Rectangle {
+                background: Theme.tape;
+                width: name.preferred-width + 18px;
+                name := Label { text: Desk.adjusting.name; color: Theme.ink; font-weight: 600; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            LampButton {
+                text: "Add a plugin";
+                hint: "Add a plugin to " + Desk.adjusting.name;
+                is-switch: false;
+                pressed => { Desk.open-adding(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 24px;
+            EffectPanel { effect: 0; name: "EQ"; on: Desk.adjusting.eq; first: 0; count: 3; more: 2; }
+            EffectPanel { effect: 1; name: "De-esser"; on: Desk.adjusting.deesser; first: 5; count: 3; }
+            EffectPanel { effect: 2; name: "Compressor"; on: Desk.adjusting.compressor; first: 8; count: 3; more: 2; }
+            EffectPanel { effect: 3; name: "Pop limiter"; on: Desk.adjusting.limiter; first: 13; count: 1; }
+        }
+    }
+}
+
+// Covers the desk until its switches show the truth.
+component StartingPanel inherits Rectangle {
+    background: Theme.desk;
+    TouchArea { }
+    VerticalLayout {
+        alignment: center;
+        spacing: 9px;
+        padding: 40px;
+        Label { text: "Starting"; font-size: 21px; font-weight: 600; horizontal-alignment: center; }
+        Label {
+            text: Desk.notice != "" ? Desk.notice : "Looking for your audio devices.";
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component AboutPanel inherits Rectangle {
+    background: Theme.trough.with-alpha(0.85);
+    // Keeps clicks away from the desk behind it.
+    TouchArea { clicked => { Desk.about-open = false; } }
+    Rectangle {
+        width: 360px;
+        height: 290px;
+        background: Theme.tape;
+        TouchArea { }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            Label { text: "Quietbus"; color: Theme.ink; font-size: 21px; font-weight: 600; }
+            Label {
+                text: "Free and open source under the MIT licence.";
+                color: Theme.ink;
+                wrap: word-wrap;
+            }
+            AboutSlint { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                LampButton { text: "Close"; is-switch: false; pressed => { Desk.about-open = false; } }
+            }
+        }
+    }
+}
+
+export component MixerWindow inherits Window {
+    title: "Quietbus";
+    background: Theme.desk;
+    default-font-family: Theme.font;
+    default-font-size: Theme.text;
+    preferred-width: 980px;
+    preferred-height: 740px;
+    min-width: 900px;
+    min-height: 740px;
+
+    VerticalLayout {
+        HorizontalLayout {
+            vertical-stretch: 1;
+            MicColumn { width: 372px; }
+            VerticalLayout {
+                HorizontalLayout {
+                    padding: 14px;
+                    padding-bottom: 6px;
+                    spacing: 14px;
+                    Label { text: "You hear"; font-size: 21px; font-weight: 600; vertical-alignment: center; }
+                    Picker {
+                        horizontal-stretch: 1;
+                        hint: "Where you hear apps";
+                        text: Desk.output;
+                        options: Desk.outputs;
+                        picked(i) => { Desk.choose-output(i); }
+                    }
+                    LampButton { text: "Mix apps"; solid: true; on: Desk.apps-on; armed: Desk.apps-armed; pressed => { Desk.toggle-apps(); } }
+                }
+                if Desk.apps-problem != "": HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Label { text: Desk.apps-problem; color: Theme.lamp; wrap: word-wrap; horizontal-stretch: 1; }
+                    if Desk.apps-can-retry: VerticalLayout {
+                        alignment: start;
+                        LampButton { text: "Try again"; hint: "Try mixing apps again"; is-switch: false; pressed => { Desk.retry-apps(); } }
+                    }
+                }
+                if Desk.apps.length == 0 && Desk.apps-problem == "": HorizontalLayout {
+                    padding: 14px;
+                    Label { text: "Play something in any app and its strip appears here."; color: Theme.chalk-dim; }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: strips.preferred-height;
+                    strips := VerticalLayout {
+                        alignment: start;
+                        for app[i] in Desk.apps: AppRow { strip: app; level: Desk.app-levels[i]; }
+                    }
+                }
+            }
+        }
+        if Desk.notice != "": Rectangle {
+            background: Theme.trough;
+            HorizontalLayout {
+                padding: 9px;
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 14px;
+                Label { text: Desk.notice; color: Theme.lamp; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                VerticalLayout {
+                    alignment: center;
+                    LampButton { text: "Dismiss"; is-switch: false; pressed => { Desk.dismiss-notice(); } }
+                }
+            }
+        }
+        AdjustPanel { height: 192px; }
+        Rectangle {
+            height: 34px;
+            background: Theme.trough;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 22px;
+                Label { text: Desk.delay; vertical-alignment: center; font-weight: 600; }
+                if Desk.app-delay != "": Label { text: Desk.app-delay; vertical-alignment: center; font-weight: 600; }
+                // Fixed in size and outside the layout: this text changes every
+                // second, and moving its neighbours would redraw the window.
+                Rectangle {
+                    width: 186px;
+                    Label { x: 0; width: parent.width; height: parent.height; vertical-alignment: center; text: Desk.cpu; color: Theme.chalk-dim; }
+                }
+                Label { text: Desk.dropouts; vertical-alignment: center; color: Theme.chalk-dim; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    LampButton { text: "About"; is-switch: false; pressed => { Desk.about-open = true; } }
+                }
+            }
+        }
+    }
+    if Desk.adding: AddPanel { }
+    if !Desk.ready: StartingPanel { }
+    if Desk.about-open: AboutPanel { }
+}
+
+// A way back to a closed window, and a way to quit.
+export component Tray inherits SystemTrayIcon {
+    callback open();
+    callback about();
+    callback quit();
+    in property <image> picture;
+    icon: root.picture;
+    tooltip: "Quietbus";
+    Menu {
+        MenuItem { title: "Open Quietbus"; activated => { root.open(); } }
+        MenuItem { title: "About Quietbus"; activated => { root.about(); } }
+        MenuSeparator { }
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
+    }
+}

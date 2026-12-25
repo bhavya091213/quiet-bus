@@ -8,7 +8,7 @@ use crate::compressor::Compressor;
 use crate::deesser::DeEsser;
 use crate::limiter::Limiter;
 use crate::ramp::Ramp;
-use crate::{db_to_gain, sanitise, SharedSettings, StripSettings, MAX_CHANNELS};
+use crate::{db_to_gain, sanitise, SharedSettings, StripSettings, MAX_BLOCK, MAX_CHANNELS};
 
 const FILTER_COUNT: usize = 4;
 const MIN_SAMPLE_RATE: f32 = 16_000.0;
@@ -45,6 +45,8 @@ impl std::error::Error for StripError {}
 pub struct ChannelStrip {
     shared: Arc<SharedSettings>,
     seen_version: u32,
+    /// Nothing has been heard yet, so there is nothing to glide from.
+    is_fresh: bool,
     settings: StripSettings,
     sample_rate: f32,
     channels: usize,
@@ -75,6 +77,7 @@ impl ChannelStrip {
         let (seen_version, settings) = shared.load_versioned();
         let mut strip = Self {
             seen_version,
+            is_fresh: true,
             settings,
             shared,
             sample_rate,
@@ -86,12 +89,17 @@ impl ChannelStrip {
             limiter: Limiter::new(sample_rate),
         };
         strip.apply_settings();
-        strip.gains.snap();
-        strip.filters.iter_mut().for_each(Biquad::reset);
-        strip.deesser.snap();
-        strip.compressor.snap();
-        strip.limiter.snap();
+        strip.snap();
         Ok(strip)
+    }
+
+    /// Takes over the settings without a glide.
+    fn snap(&mut self) {
+        self.gains.snap();
+        self.filters.iter_mut().for_each(Biquad::reset);
+        self.deesser.snap();
+        self.compressor.snap();
+        self.limiter.snap();
     }
 
     /// Delay added by the strip, in frames. It never changes while running.
@@ -109,29 +117,65 @@ impl ChannelStrip {
                 self.seen_version = version;
                 self.settings = settings;
                 self.apply_settings();
+                if self.is_fresh {
+                    // Muted while the device was opening: not a sound gets out.
+                    self.snap();
+                }
             }
         }
-        let mut frames = interleaved.chunks_exact_mut(self.channels);
-        for frame in &mut frames {
-            self.gains.tick();
-            let [input_gain, output_gain] = *self.gains.now();
-            self.filters.iter_mut().for_each(Biquad::advance);
-            for (channel, sample) in frame.iter_mut().enumerate() {
-                // One bad sample would otherwise stay in the filters for good.
-                let clean = sanitise(*sample) * input_gain;
-                *sample = self
-                    .filters
-                    .iter_mut()
-                    .fold(clean, |s, filter| filter.tick(channel, s));
-            }
-            self.deesser.process_frame(frame);
-            self.compressor.process_frame(frame);
-            for sample in frame.iter_mut() {
-                *sample *= output_gain;
-            }
-            self.limiter.process_frame(frame);
+        self.is_fresh = false;
+        // A fixed channel count lets the compiler put both in one vector.
+        if self.channels == 1 {
+            self.process_channels::<1>(interleaved);
+        } else {
+            self.process_channels::<2>(interleaved);
         }
-        frames.into_remainder().fill(0.0);
+    }
+
+    fn process_channels<const C: usize>(&mut self, interleaved: &mut [f32]) {
+        let whole = interleaved.len() - interleaved.len() % C;
+        let (audio, partial) = interleaved.split_at_mut(whole);
+        for samples in audio.chunks_mut(MAX_BLOCK * C) {
+            let mut scratch = [[0.0; C]; MAX_BLOCK];
+            let block = &mut scratch[..samples.len() / C];
+            block.as_flattened_mut().copy_from_slice(samples);
+            self.process_block(block);
+            samples.copy_from_slice(block.as_flattened());
+        }
+        partial.fill(0.0);
+    }
+
+    #[inline]
+    fn process_block<const C: usize>(&mut self, block: &mut [[f32; C]]) {
+        // One bad sample would otherwise stay in the filters for good.
+        for sample in block.as_flattened_mut() {
+            *sample = sanitise(*sample);
+        }
+        let mut faders = [0.0; MAX_BLOCK];
+        let fading = self.gains.is_moving();
+        if fading {
+            for (frame, fader) in block.iter_mut().zip(&mut faders) {
+                self.gains.tick();
+                let [input_gain, output_gain] = *self.gains.now();
+                *fader = output_gain;
+                frame.iter_mut().for_each(|s| *s *= input_gain);
+            }
+        } else {
+            scale(block, self.gains.now()[0]);
+        }
+        for filter in &mut self.filters {
+            filter.process(block);
+        }
+        self.deesser.process(block);
+        self.compressor.process(block);
+        if fading {
+            for (frame, fader) in block.iter_mut().zip(faders) {
+                frame.iter_mut().for_each(|s| *s *= fader);
+            }
+        } else {
+            scale(block, self.gains.now()[1]);
+        }
+        self.limiter.process(block);
     }
 
     fn apply_settings(&mut self) {
@@ -172,6 +216,15 @@ impl ChannelStrip {
         );
         self.limiter
             .configure(is_on(s.limiter_on), s.limiter_ceiling_db);
+    }
+}
+
+#[inline]
+fn scale<const C: usize>(block: &mut [[f32; C]], gain: f32) {
+    if gain != 1.0 {
+        for sample in block.as_flattened_mut() {
+            *sample *= gain;
+        }
     }
 }
 

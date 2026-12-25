@@ -37,10 +37,19 @@ pub struct BridgeConfig {
     pub channels: usize,
     /// Average audio left waiting after each read, in milliseconds. It must
     /// cover the writer's whole block, plus how late callbacks can be, plus
-    /// 0.25 ms of slack. Half a block is not enough: the bridge starts right
-    /// after a write with only this much waiting, and the next write is a whole
-    /// block away.
+    /// 0.25 ms of slack. This is the whole figure: the block is part of it, and
+    /// `input_block` below is not added to it.
+    ///
+    /// Half a block is not enough. The bridge starts right after a write with
+    /// only this much waiting, and the next write is a whole block away. Later,
+    /// drift can move a read from just after a write to just before it, which
+    /// takes away a whole block at once.
+    ///
+    /// A target below one `input_block` is raised to it. That leaves no room
+    /// for late callbacks, so include your own.
     pub target_ms: f32,
+    /// Frames the writer's device delivers at once, at `input_rate`.
+    pub input_block: usize,
     /// Largest callback of either device, in frames.
     pub max_block: usize,
 }
@@ -72,14 +81,17 @@ pub fn clock_bridge(config: BridgeConfig) -> Result<(BridgeWriter, BridgeReader)
     if !(0.0..=MAX_TARGET_MS).contains(&config.target_ms) {
         return Err(InvalidBridge("target outside 0-500 ms"));
     }
-    if !(1..=MAX_BLOCK).contains(&config.max_block) {
+    let blocks = 1..=MAX_BLOCK;
+    if !blocks.contains(&config.max_block) || !blocks.contains(&config.input_block) {
         return Err(InvalidBridge("block outside 1-16384 frames"));
     }
     let input_rate = f64::from(config.input_rate);
     let step = input_rate / f64::from(config.output_rate);
     let sinc = Sinc::new(step);
-    let target = (f64::from(config.target_ms) * 0.001 * input_rate).ceil() as usize;
-    let block = (config.max_block as f64 * step.max(1.0)).ceil() as usize + 1;
+    let wanted = (f64::from(config.target_ms) * 0.001 * input_rate).ceil() as usize;
+    let target = wanted.max(config.input_block);
+    let largest = (config.max_block as f64 * step.max(1.0)).ceil() as usize;
+    let block = largest.max(config.input_block) + 1;
     let limit = target + (2 * block).max(sinc.taps());
     let capacity = sinc.taps() + limit + 4 * block;
     let (producer, consumer) = RingBuffer::new(capacity);

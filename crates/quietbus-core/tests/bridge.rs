@@ -72,6 +72,7 @@ fn sim(input_rate: f32, channels: usize, ppm: f64, seconds: f64) -> Sim {
             output_rate: 48_000.0,
             channels,
             target_ms: TARGET_MS,
+            input_block: WRITE_BLOCK,
             max_block: 256,
         },
         ppm,
@@ -205,6 +206,64 @@ fn ten_minutes_from_44100_to_48000() {
     assert_ten_clean_minutes(44_100.0, 1, -200.0);
 }
 
+/// Runs one block plus lateness, without the slack that the documentation adds.
+fn assert_smallest_target_is_clean(ppm: f64) {
+    const LATENESS_MS: f64 = 0.3;
+    for (write_block, read_block) in [(128, 128), (256, 256), (480, 480), (480, 128), (512, 128)] {
+        // Long enough for the drift to carry a read across a write.
+        let mut sim = sim(48_000.0, 1, ppm, 120.0);
+        sim.write_block = write_block;
+        sim.read_block = read_block;
+        sim.late_ms = LATENESS_MS;
+        sim.config.input_block = write_block;
+        sim.config.max_block = write_block.max(read_block);
+        sim.config.target_ms = (write_block as f64 / 48.0 + LATENESS_MS) as f32;
+        let heard = sim.run();
+        assert_eq!(heard.dropouts, 0, "{write_block}/{read_block} at {ppm} ppm");
+    }
+}
+
+#[test]
+fn one_block_plus_lateness_is_enough_with_a_fast_writer() {
+    assert_smallest_target_is_clean(200.0);
+}
+
+#[test]
+fn one_block_plus_lateness_is_enough_with_a_slow_writer() {
+    assert_smallest_target_is_clean(-200.0);
+}
+
+#[test]
+fn a_target_below_one_block_is_raised_to_it() {
+    for (input_rate, ppm) in [(48_000.0, 200.0), (48_000.0, -200.0), (44_100.0, 200.0)] {
+        for block in [64, 128, 480] {
+            let mut sim = sim(input_rate, 1, ppm, 120.0);
+            sim.write_block = block;
+            sim.read_block = block;
+            sim.config.input_block = block;
+            sim.config.max_block = block;
+            let block_ms = block as f32 * 1_000.0 / input_rate;
+            sim.config.target_ms = 0.5 * block_ms;
+            let raised = sim.run();
+            assert_eq!(raised.dropouts, 0, "{block} at {input_rate} Hz, {ppm} ppm");
+
+            sim.config.target_ms = block_ms;
+            let (asked, raised) = (sim.run().delay, raised.delay);
+            // Milliseconds round up to whole frames, so allow two of them.
+            assert!((asked.0 - raised.0).abs() < 0.05, "{asked:?} {raised:?}");
+            assert!((asked.1 - raised.1).abs() < 0.05, "{asked:?} {raised:?}");
+        }
+    }
+}
+
+#[test]
+fn a_target_above_one_block_is_kept() {
+    let mut sim = sim(48_000.0, 1, 100.0, 90.0);
+    sim.config.target_ms = 10.0;
+    let (low, high) = sim.run().delay;
+    assert!(low > 8.5 && high < 12.0, "{low}-{high} ms");
+}
+
 #[test]
 fn a_stall_costs_one_dropout_and_no_lasting_delay() {
     let base = || sim(48_000.0, 1, 100.0, 90.0);
@@ -228,13 +287,19 @@ fn a_stall_costs_one_dropout_and_no_lasting_delay() {
 
 /// Most dropouts in one run at -50, 0 and +50 ppm, from five starting points.
 /// Together the runs pass through every timing between the two callbacks.
-fn worst_dropouts(write_block: usize, read_block: usize, target_ms: f64) -> u64 {
+/// `input_block` is what the bridge is told, which sets its lowest target.
+fn worst_dropouts(
+    (write_block, input_block): (usize, usize),
+    read_block: usize,
+    target_ms: f64,
+) -> u64 {
     let from_every_start = |ppm: f64| {
         let dropouts = (0..5).map(|start| {
             let base = sim(48_000.0, 1, ppm, 40.0);
             let sim = Sim {
                 config: BridgeConfig {
                     target_ms: target_ms as f32,
+                    input_block,
                     max_block: write_block.max(read_block),
                     ..base.config
                 },
@@ -261,20 +326,21 @@ fn a_whole_write_block_waiting_is_enough() {
     for write_block in [128, 480] {
         let target_ms = write_block as f64 / 48.0 + LATE_MS + 0.25;
         for read_block in [128, 160, 480] {
-            let dropouts = worst_dropouts(write_block, read_block, target_ms);
+            let dropouts = worst_dropouts((write_block, write_block), read_block, target_ms);
             assert_eq!(dropouts, 0, "writes {write_block}, reads {read_block}");
         }
     }
 }
 
 /// Why the rule asks for a whole block. The bridge starts right after a write,
-/// and equal blocks drift past each other, so either can use up a whole one.
+/// and equal blocks drift past each other, so either can use up a whole one. The
+/// bridge is told a block of one frame here, or it would raise the target itself.
 #[test]
 fn half_a_write_block_waiting_runs_dry() {
     for write_block in [128, 480] {
         let target_ms = write_block as f64 / 96.0 + LATE_MS;
         for read_block in [128, 160, 480] {
-            let dropouts = worst_dropouts(write_block, read_block, target_ms);
+            let dropouts = worst_dropouts((write_block, 1), read_block, target_ms);
             assert!(dropouts > 0, "writes {write_block}, reads {read_block}");
         }
     }
@@ -298,6 +364,14 @@ fn refuses_settings_it_cannot_honour() {
         },
         BridgeConfig {
             max_block: 0,
+            ..good
+        },
+        BridgeConfig {
+            input_block: 0,
+            ..good
+        },
+        BridgeConfig {
+            input_block: 16_385,
             ..good
         },
     ] {

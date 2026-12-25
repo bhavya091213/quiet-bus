@@ -1,0 +1,142 @@
+// What the window shows and what it can ask for. Rust fills it in.
+// One plugin on a strip.
+export struct PluginView {
+    id: int,
+    name: string,
+    // Shortened to fit on its key.
+    label: string,
+    delay: string,
+    on: bool,
+    is-first: bool,
+    // What is wrong, or what it is doing. Empty while it works.
+    note: string,
+    is-broken: bool,
+    can-retry: bool,
+    can-open: bool,
+}
+
+// One plugin found on this computer, or a file that cannot be used.
+export struct FoundView {
+    name: string,
+    note: string,
+}
+
+export struct StripView {
+    key: int,
+    name: string,
+    note: string,
+    problem: string,
+    volume: float,
+    volume-text: string,
+    muted: bool,
+    // Asked to be silent, but it can still be heard.
+    eq: bool,
+    deesser: bool,
+    compressor: bool,
+    limiter: bool,
+    plugins: [PluginView],
+    plugin-problem: string,
+}
+
+export struct KnobView {
+    number: int,
+    effect: int,
+    label: string,
+    value: string,
+    position: float,
+    centre: float,
+}
+
+export struct ChoiceView {
+    label: string,
+    note: string,
+    detail: string,
+    selected: bool,
+    enabled: bool,
+}
+
+export global Desk {
+    in property <StripView> mic;
+    in property <float> mic-level;
+    // False until the mixer has reported once.
+    in property <bool> ready;
+    in property <bool> mic-on;
+    // On, but nothing is sent yet.
+    in property <bool> mic-armed;
+    // Asked to go off, but it may still be heard.
+    in property <bool> mic-stopping;
+    in property <string> mic-problem;
+    in property <string> mic-input;
+    in property <[string]> mic-inputs;
+    in property <string> mic-advice;
+
+    in property <[ChoiceView]> presets;
+    in property <[ChoiceView]> models;
+    in property <[ChoiceView]> compute;
+    in property <string> noise-delay;
+    in property <bool> room-on;
+    in property <float> room-amount;
+    in property <float> model-amount;
+    in property <bool> model-on;
+    in property <string> room-button;
+    in property <bool> room-button-enabled;
+    in property <string> room-note;
+
+    in property <bool> apps-on;
+    in property <bool> apps-armed;
+    in property <bool> apps-can-retry;
+    in property <string> apps-problem;
+    in property <[StripView]> apps;
+    in property <[float]> app-levels;
+
+    in property <int> selected;
+    in property <StripView> adjusting;
+    in property <[KnobView]> knobs;
+
+    in property <string> delay;
+    in property <string> app-delay;
+    in property <string> cpu;
+    in property <string> dropouts;
+    // Something about settings or the last press that the user should know.
+    in property <string> notice;
+    in property <string> output;
+    in property <[string]> outputs;
+    in-out property <bool> about-open;
+
+    // The list of plugins to add to the selected strip.
+    in-out property <bool> adding;
+    in property <[FoundView]> found;
+    in property <[FoundView]> unusable;
+    in property <bool> scanning;
+    in property <string> scan-note;
+
+    // Strips are named by key: 0 is the mic.
+    callback select(int);
+    callback volume(int, float);
+    callback mute(int);
+    callback effect(int, int);
+    callback knob(int, float);
+    callback dismiss-notice();
+    // Plugins are named by id, and those to add by their line.
+    callback bypass-plugin(int);
+    callback raise-plugin(int);
+    callback remove-plugin(int);
+    callback retry-plugin(int);
+    callback open-plugin(int);
+    callback open-adding();
+    callback scan-again();
+    callback add-plugin(int);
+    callback choose-output(int);
+    callback toggle-mic();
+    callback toggle-apps();
+    callback retry-mic();
+    callback retry-apps();
+    callback choose-mic(int);
+    callback choose-preset(int);
+    callback choose-model(int);
+    callback choose-compute(int);
+    callback toggle-room();
+    callback set-room-amount(float);
+    callback set-model-amount(float);
+    callback sample-room();
+}

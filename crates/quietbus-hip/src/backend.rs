@@ -1,9 +1,9 @@
 //! RNNoise's trained network on the GPU, behind the interface of
-//! `quietbus-neural`.
+//! `quietbus-rnnoise`.
 
 use std::time::Duration;
 
-use quietbus_neural::{
+use quietbus_rnnoise::{
     rnnoise_weights, BackendError, DenseWeights, GruWeights, RnnBackend, RnnOutput, BANDS, FEATURES,
 };
 
@@ -12,7 +12,7 @@ use crate::{Activation, Dense, Error, GpuNetwork, Gru, Network, NetworkState, MA
 
 /// Runs RNNoise's network on the GPU.
 ///
-/// Use it on a worker thread such as `quietbus_neural::WorkerDenoiser`, never on
+/// Use it on a worker thread such as `quietbus_rnnoise::WorkerDenoiser`, never on
 /// the audio thread: each hop waits for the GPU.
 ///
 /// A late hop is done again on the CPU, which gives the same result, so it goes
@@ -199,11 +199,11 @@ impl Unpacked {
     }
 }
 
-fn activation(activation: quietbus_neural::Activation) -> Activation {
+fn activation(activation: quietbus_rnnoise::Activation) -> Activation {
     match activation {
-        quietbus_neural::Activation::Tanh => Activation::Tanh,
-        quietbus_neural::Activation::Sigmoid => Activation::Sigmoid,
-        quietbus_neural::Activation::Relu => Activation::Relu,
+        quietbus_rnnoise::Activation::Tanh => Activation::Tanh,
+        quietbus_rnnoise::Activation::Sigmoid => Activation::Sigmoid,
+        quietbus_rnnoise::Activation::Relu => Activation::Relu,
     }
 }
 

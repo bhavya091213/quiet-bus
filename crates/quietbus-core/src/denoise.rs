@@ -15,9 +15,10 @@ pub enum NeuralModel {
     RnNoise,
     /// DeepFilterNet3: much cleaner, about 40 ms.
     DeepFilterNet3,
-    /// DPDFNet-2 at 48 kHz: heavier than DeepFilterNet3, about 40 ms.
+    /// DPDFNet-2 at 48 kHz: heavier than DeepFilterNet3, about 60 ms. Too slow
+    /// for now, so no build offers it.
     DpdfNet2,
-    /// DPDFNet-8 at 48 kHz: the heaviest option.
+    /// DPDFNet-8 at 48 kHz: the heaviest, about 60 ms. Not offered either.
     DpdfNet8,
 }
 
@@ -60,7 +61,9 @@ pub enum ComputeTarget {
     Auto,
     /// Always the CPU.
     Cpu,
-    /// GPU or Neural Engine, falling back to the CPU if it misses deadlines.
+    /// GPU or Neural Engine. The models of `quietbus-neural` have no such version
+    /// yet: they run on the CPU, and its `NeuralDenoiser::compute` says so. On
+    /// Windows, `quietbus-hip` runs RNNoise on an AMD GPU.
     Accelerator,
 }
 

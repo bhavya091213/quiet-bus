@@ -1,0 +1,20 @@
+[package]
+name = "quietbus-denoise"
+description = "Room-profile noise removal for Quietbus, with no look-ahead"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quietbus-core.workspace = true
+quietbus-dsp.workspace = true
+rtrb = "0.3"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

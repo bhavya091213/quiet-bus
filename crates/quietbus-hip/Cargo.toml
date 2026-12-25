@@ -12,7 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-quietbus-neural.workspace = true
+quietbus-rnnoise.workspace = true
 
 [dev-dependencies]
 quietbus-core.workspace = true

@@ -1,11 +1,10 @@
 [package]
 name = "quietbus-neural"
-description = "Neural noise removal for Quietbus"
+description = "Neural noise removal models for Quietbus"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# The RNNoise port keeps its own notice in LICENSE-RNNOISE.
-license = "MIT AND BSD-3-Clause"
+license.workspace = true
 repository.workspace = true
 
 [lints]
@@ -13,9 +12,11 @@ workspace = true
 
 [dependencies]
 quietbus-core.workspace = true
-quietbus-dsp.workspace = true
-realfft = "3.3"
-rtrb = "0.3"
-
-[dev-dependencies]
 nnnoiseless = { version = "0.5.2", default-features = false }
+realfft = "3.5"
+rtrb = "0.3"
+tract-onnx = "0.22.7"
+tract-pulse = "0.22.7"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

@@ -1,11 +1,12 @@
 [workspace]
-resolver = "2"
+# Version 3 also keeps locked dependencies within `rust-version`.
+resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/bhavya091213/quiet-bus"
 
@@ -13,11 +14,16 @@ repository = "https://github.com/bhavya091213/quiet-bus"
 # Platform crates need FFI and opt in per module with a safety comment.
 unsafe_code = "deny"
 missing_docs = "warn"
+# Older compilers do not know every Clippy rule that is named below.
+unknown_lints = "allow"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
+# New in Rust 1.101 and only about style. The audio loops it names are measured
+# and tested as they are.
+chunks_exact_to_as_chunks = "allow"
 
 [profile.release]
 lto = "thin"
@@ -30,7 +36,11 @@ opt-level = 2
 [workspace.dependencies]
 quietbus-dsp = { path = "crates/quietbus-dsp" }
 quietbus-core = { path = "crates/quietbus-core" }
-quietbus-neural = { path = "crates/quietbus-neural" }
+quietbus-mixer = { path = "crates/quietbus-mixer" }
 quietbus-macos = { path = "crates/quietbus-macos" }
 quietbus-windows = { path = "crates/quietbus-windows" }
+quietbus-denoise = { path = "crates/quietbus-denoise" }
+quietbus-neural = { path = "crates/quietbus-neural" }
+quietbus-noise = { path = "crates/quietbus-noise" }
+quietbus-rnnoise = { path = "crates/quietbus-rnnoise" }
 quietbus-hip = { path = "crates/quietbus-hip" }

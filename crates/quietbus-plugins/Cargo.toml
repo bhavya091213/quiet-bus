@@ -1,0 +1,35 @@
+[package]
+name = "quietbus-plugins"
+description = "Hosts the user's own audio plugins for Quietbus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quietbus-core.workspace = true
+quietbus-dsp.workspace = true
+vst3 = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.8"
+
+# Test plugins. `cargo test` builds them; they are never shipped.
+[[example]]
+name = "fixture_plugin"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "crashing_plugin"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "hanging_plugin"
+crate-type = ["cdylib"]

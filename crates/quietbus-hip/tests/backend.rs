@@ -15,7 +15,7 @@ use quietbus_core::processor::BlockProcessor;
 use quietbus_dsp::{SharedSettings, StripSettings};
 use quietbus_hip::rnnoise::Random;
 use quietbus_hip::{Error, HipBackend, MAX_DEADLINE};
-use quietbus_neural::{
+use quietbus_rnnoise::{
     select_denoiser, ActiveCompute, CpuBackend, HopModel, InlineDenoiser, ModelConstructors,
     ModelResult, RNNoise, RnnBackend, RnnOutput, SelectedDenoiser, WorkerDenoiser, FEATURES, HOP,
 };

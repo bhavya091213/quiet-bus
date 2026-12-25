@@ -350,6 +350,7 @@ mod tests {
                 output_rate: 48_000.0,
                 channels: 1,
                 target_ms: bridge_target_ms(milliseconds(self.capture, 48_000)),
+                input_block: self.capture as usize,
                 max_block: bridge_block((self.capture, 48_000), (self.render, 48_000)),
             })
             .unwrap();

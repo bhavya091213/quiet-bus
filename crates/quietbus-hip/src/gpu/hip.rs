@@ -316,7 +316,7 @@ impl HostBuffer {
     }
 
     fn span<T: Word>(&self, at: usize, count: usize) -> *mut T {
-        let fits = at % size_of::<T>() == 0 && at + count * size_of::<T>() <= self.len;
+        let fits = at.is_multiple_of(size_of::<T>()) && at + count * size_of::<T>() <= self.len;
         assert!(fits, "span outside a GPU buffer");
         self.address(at).cast()
     }
