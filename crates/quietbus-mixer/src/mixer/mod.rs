@@ -154,6 +154,7 @@ impl Mixer {
         self.collect_ended(now);
         let changed = self.refresh_lists(now);
         self.collect_learned();
+        self.restart_for_plugins();
         self.keep_running(now);
         self.save();
         changed
@@ -166,6 +167,16 @@ impl Mixer {
         }
         if self.bus.collect(APPS_REFUSED, now) {
             self.stop_app_streams();
+        }
+    }
+
+    /// Drops the streams whose plugins have a new delay.
+    fn restart_for_plugins(&mut self) {
+        let apps = self.apps.iter_mut().map(|app| &mut app.strip);
+        for strip in apps.chain([&mut self.mic.strip]) {
+            if strip.plugins.as_ref().is_some_and(|p| p.take_restart()) {
+                strip.runner.restart();
+            }
         }
     }
 

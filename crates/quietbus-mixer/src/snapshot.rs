@@ -32,6 +32,10 @@ pub struct StripSnapshot {
     /// Delay of the chosen noise model, in frames at 48 kHz. `None` when it
     /// does not run here.
     pub noise_delay_frames: Option<usize>,
+    /// Delay of the plugins that play now, in frames of the stream. Zero while
+    /// the strip is stopped. A delay that `stats` reports already contains it
+    /// where the system counts processing.
+    pub plugin_delay_frames: usize,
     /// Why noise removal is not working although the strip may be.
     pub noise_problem: Option<String>,
     /// Blocks that kept their noise because removal failed or was late.

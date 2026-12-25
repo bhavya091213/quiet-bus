@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use quietbus_core::platform::StreamFormat;
+use quietbus_core::processor::BlockProcessor;
 use quietbus_plugins::host::PluginError;
 use quietbus_plugins::{ChainFeed, LiveChain, PluginChain, PluginRack};
 
@@ -68,6 +69,10 @@ struct Mailbox {
     is_dry: bool,
     /// For the next stream.
     waiting: Option<PluginChain>,
+    /// The mixer has not restarted the strip for `waiting` yet.
+    must_restart: bool,
+    /// Delay of the plugins in the newest stream, in frames.
+    delay: usize,
 }
 
 /// One strip's mailbox. Copies share it. It is locked for moments only and
@@ -108,11 +113,22 @@ impl StripPlugins {
         mailbox.format.filter(|_| mailbox.is_dry)
     }
 
-    /// True while a chain waits for the next stream. Nothing restarts the
-    /// strip for it yet.
+    /// True while a chain waits for the next stream. The mixer restarts the
+    /// strip on its next tick.
     #[must_use]
     pub fn needs_restart(&self) -> bool {
         self.lock().waiting.is_some()
+    }
+
+    /// Delay of the plugins in the newest stream, in frames.
+    pub(crate) fn delay_frames(&self) -> usize {
+        self.lock().delay
+    }
+
+    /// True once for every chain that needs a new stream. Asking only once
+    /// means that a backend which builds its stream late is not restarted again.
+    pub(crate) fn take_restart(&self) -> bool {
+        std::mem::take(&mut self.lock().must_restart)
     }
 
     /// Hands over a freshly prepared chain. Call it on the main thread.
@@ -130,6 +146,7 @@ impl StripPlugins {
             Err(chain) => (Some(chain), Offered::NeedsRestart),
         };
         mailbox.is_dry = false;
+        mailbox.must_restart = waiting.is_some();
         let unused = std::mem::replace(&mut mailbox.waiting, waiting);
         drop(mailbox);
         drop(unused);
@@ -158,6 +175,7 @@ impl StripPlugins {
         let empty = PluginRack::new().prepare(format).map_err(|(_, e)| e)?;
         let mut mailbox = self.lock();
         let waiting = mailbox.waiting.take();
+        mailbox.must_restart = false;
         // Preparing the waiting chain took the plugins away from the last one,
         // so that one is of no use any more. What a dry stream leaves is empty.
         let left = match &mailbox.feed {
@@ -170,7 +188,9 @@ impl StripPlugins {
         };
         mailbox.is_dry = chain.is_none();
         mailbox.format = Some(format);
-        let (live, feed) = LiveChain::new(chain.unwrap_or(empty));
+        let chain = chain.unwrap_or(empty);
+        mailbox.delay = chain.latency_frames();
+        let (live, feed) = LiveChain::new(chain);
         let last = mailbox.feed.replace(feed);
         drop(mailbox);
         drop((last, unfit));

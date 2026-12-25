@@ -102,7 +102,7 @@ fn a_plugin_cannot_be_louder_than_the_limiter_allows() {
 }
 
 #[test]
-fn a_new_delay_waits_for_the_next_stream() {
+fn a_new_delay_restarts_the_strip_once_and_is_reported() {
     let computer = Computer::new();
     let (mut mixer, plugins, is_this) = running(&computer, &StripId::Mic, NeuralModel::None);
     let format = plugins.wanted().unwrap();
@@ -114,10 +114,14 @@ fn a_new_delay_waits_for_the_next_stream() {
         close(computer.hear(is_this, QUIET), before),
         "it still plays dry"
     );
-    mixer.set_mic_on(false);
-    mixer.set_mic_on(true);
+    assert_eq!(mixer.snapshot().mic.strip.plugin_delay_frames, 0);
+    let attempts = computer.mic_attempts();
+    mixer.tick();
+    mixer.tick();
+    assert_eq!(computer.mic_attempts(), attempts + 1);
     assert!(!plugins.needs_restart());
     assert_eq!(plugins.wanted(), None);
+    assert_eq!(mixer.snapshot().mic.strip.plugin_delay_frames, 64);
     assert!(close(computer.hear(is_this, QUIET), 3.0 * before));
 }
 

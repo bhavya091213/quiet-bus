@@ -116,7 +116,9 @@ impl Strip {
             }
             None => (None, 0),
         };
+        let plugins = self.plugins.as_ref().filter(|_| stats.is_some());
         StripSnapshot {
+            plugin_delay_frames: plugins.map_or(0, StripPlugins::delay_frames),
             config: self.config,
             condition,
             level: self.peak(),
