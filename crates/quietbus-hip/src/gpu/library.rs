@@ -44,9 +44,9 @@ impl Library {
         const { assert!(size_of::<F>() == size_of::<usize>()) };
         // SAFETY: the module stays loaded and the name ends with a zero.
         let found = unsafe { GetProcAddress(self.module.as_ptr(), symbol.as_ptr()) };
-        let found = NonNull::new(found).ok_or_else(|| Error::DriverMissing {
+        let found = NonNull::new(found).ok_or_else(|| Error::FunctionMissing {
             library: self.name,
-            reason: format!("it has no function {symbol:?}"),
+            function: symbol.to_string_lossy().into_owned(),
         })?;
         // SAFETY: both are pointers of the same size, and the caller vouches
         // for the signature.
@@ -83,6 +83,6 @@ mod tests {
         let library = Library::open("kernel32.dll").unwrap();
         // SAFETY: the function is never called, because it does not exist.
         let function = unsafe { library.function::<unsafe extern "C" fn()>(c"NoSuchFunction") };
-        assert!(matches!(function, Err(Error::DriverMissing { .. })));
+        assert!(matches!(function, Err(Error::FunctionMissing { .. })));
     }
 }

@@ -4,8 +4,16 @@ description = "Runs small neural networks on an AMD GPU through the installed HI
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# The RNNoise port keeps its own notice in NOTICE-RNNOISE.
+license = "MIT AND BSD-3-Clause"
 repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+quietbus-neural.workspace = true
+
+[dev-dependencies]
+quietbus-core.workspace = true
+quietbus-dsp.workspace = true

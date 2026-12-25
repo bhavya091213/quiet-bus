@@ -82,7 +82,10 @@ struct Resources {
 /// A network loaded on the GPU.
 ///
 /// Waiting is always bounded, but nothing can interrupt a driver call that
-/// hangs.
+/// hangs. The driver frees memory only once all work on the GPU is done, so while
+/// one network hangs, creating or dropping another can hang too. That ends when
+/// the hung network is dropped: from then on [`GpuNetwork::new`] fails with
+/// [`Error::Stuck`] and dropped networks leak their memory.
 pub struct GpuNetwork {
     network: Network,
     /// Leaked if the GPU never finishes with it.
@@ -101,11 +104,16 @@ impl fmt::Debug for GpuNetwork {
 }
 
 impl GpuNetwork {
-    /// Compiles the kernel, uploads the weights and does one trial run.
+    /// Compiles the kernel, uploads the weights and does one trial run. This
+    /// selects the GPU as the calling thread's HIP device.
     ///
     /// # Errors
-    /// Fails without a supported GPU, or when any of those steps does.
+    /// Fails without a supported GPU, with [`Error::Stuck`] after an earlier
+    /// network never finished, or when any of those steps does.
     pub fn new(network: &Network) -> Result<Self, Error> {
+        if hip::is_stuck() {
+            return Err(Error::Stuck);
+        }
         let Driver {
             hip,
             compiler,
@@ -121,6 +129,7 @@ impl GpuNetwork {
             format!("-DMAX_VALUES={MAX_VALUES}"),
             format!("-DMAX_SLOTS={MAX_SLOTS}"),
         ];
+        hip.select_device()?;
         let code = compiler.compile(SOURCE, &info.architecture, &options)?;
 
         let layers = network.layer_words();
@@ -278,9 +287,50 @@ impl Drop for GpuNetwork {
         }
         if self.in_flight {
             // The GPU may still write to this memory, so it must stay.
+            hip::set_stuck();
             return;
         }
         // SAFETY: nothing uses the field after this, and the GPU is done.
         unsafe { ManuallyDrop::drop(&mut self.resources) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rnnoise;
+    use std::sync::atomic::Ordering;
+
+    /// The flag lasts as long as the process, so this must stay the only test
+    /// here that loads a network.
+    #[test]
+    fn a_stuck_network_turns_the_gpu_off() {
+        let network = rnnoise::random_network(5).unwrap();
+        if let Err(error) = detect() {
+            let required = std::env::var_os("QUIETBUS_REQUIRE_GPU").is_some_and(|v| v == "1");
+            let expected = matches!(error, Error::DriverMissing { .. } | Error::NoDevice);
+            assert!(expected && !required, "no GPU to test: {error}");
+            eprintln!("skipped: {error}");
+            return;
+        }
+        let mut stuck = GpuNetwork::new(&network).unwrap();
+        let other = GpuNetwork::new(&network).unwrap();
+        let (input, mut output) = ([0.1; rnnoise::INPUTS], [0.0; rnnoise::OUTPUTS]);
+
+        hip::PRETEND_BUSY.store(true, Ordering::SeqCst);
+        let mut state = network.new_state();
+        let late = stuck.run(&mut state, &input, &mut output, Duration::ZERO);
+        assert!(matches!(late, Err(Error::DeadlineMissed { .. })));
+        assert!(!hip::is_stuck());
+        drop(stuck);
+        hip::PRETEND_BUSY.store(false, Ordering::SeqCst);
+
+        assert!(hip::is_stuck());
+        assert_eq!(GpuNetwork::new(&network).err(), Some(Error::Stuck));
+        // Still readable afterwards, so it was not freed.
+        let shared = other.resources.shared.address(DONE_AT).cast::<u32>();
+        drop(other);
+        // SAFETY: a leaked buffer stays mapped, and its work is done.
+        assert_eq!(unsafe { shared.read_volatile() }, 1);
     }
 }

@@ -6,6 +6,7 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::library::{driver_functions, Library};
 use crate::Error;
@@ -13,6 +14,8 @@ use crate::Error;
 driver_functions!(Functions {
     init: c"hipInit" fn(c_uint) -> c_int;
     device_count: c"hipGetDeviceCount" fn(*mut c_int) -> c_int;
+    device_attribute: c"hipDeviceGetAttribute" fn(*mut c_int, c_int, c_int) -> c_int;
+    set_device: c"hipSetDevice" fn(c_int) -> c_int;
     properties: c"hipGetDevicePropertiesR0600" fn(*mut c_void, c_int) -> c_int;
     runtime_version: c"hipRuntimeGetVersion" fn(*mut c_int) -> c_int;
     error_string: c"hipGetErrorString" fn(c_int) -> *const c_char;
@@ -37,13 +40,14 @@ driver_functions!(Functions {
 const LIBRARY: &str = "amdhip64_6.dll";
 
 const NO_DEVICE: c_int = 100;
+const INVALID_DEVICE: c_int = 101;
 const NOT_READY: c_int = 600;
 const STREAM_NON_BLOCKING: c_uint = 1;
 /// `hipHostMallocMapped | hipHostMallocCoherent`
 const HOST_MAPPED_COHERENT: c_uint = 0x2 | 0x4000_0000;
 
-/// The only device used. HIP selects it on every thread by default.
-const DEVICE: c_int = 0;
+/// `hipDeviceAttributeIntegrated`
+const INTEGRATED: c_int = 16;
 
 // Where `hipDeviceProp_tR0600` keeps its two names, each 256 bytes long.
 const NAME_AT: usize = 0;
@@ -52,8 +56,36 @@ const NAME_LEN: usize = 256;
 /// More than the 1472 bytes of `hipDeviceProp_tR0600`.
 const PROPERTIES_LEN: usize = 8192;
 
+/// Set once work has never finished. HIP's free calls wait without a limit for
+/// all work on the device, so from then on nothing may be released.
+static STUCK: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_stuck() {
+    STUCK.store(true, Ordering::SeqCst);
+}
+
+pub(super) fn is_stuck() -> bool {
+    STUCK.load(Ordering::SeqCst)
+}
+
+/// Makes every stream look busy, because a test must not hang the real GPU.
+#[cfg(test)]
+pub(super) static PRETEND_BUSY: AtomicBool = AtomicBool::new(false);
+
 pub(super) struct Hip {
     functions: Functions,
+    /// The only device used.
+    device: c_int,
+}
+
+/// `hipInit` can report a machine without a usable GPU in two ways.
+fn means_no_device(init: c_int) -> bool {
+    matches!(init, NO_DEVICE | INVALID_DEVICE)
+}
+
+/// Picks the first graphics card, or device 0 when all are integrated.
+fn choose_device(integrated: &[bool]) -> c_int {
+    integrated.iter().position(|on| !on).unwrap_or(0) as c_int
 }
 
 impl Hip {
@@ -61,20 +93,46 @@ impl Hip {
         let library = Library::open(LIBRARY)?;
         let hip = Self {
             functions: Functions::load(&library)?,
+            device: 0,
         };
-        let mut count = 0;
-        // SAFETY: `hipInit` takes no pointer, and `count` is valid for writes.
-        let status = unsafe {
-            match (hip.functions.init)(0) {
-                0 => (hip.functions.device_count)(&mut count),
-                failed => failed,
-            }
-        };
-        if status == NO_DEVICE || (status == 0 && count < 1) {
+        // SAFETY: `hipInit` takes no pointer.
+        let status = unsafe { (hip.functions.init)(0) };
+        if means_no_device(status) {
             return Err(Error::NoDevice);
         }
         hip.check("hipInit", status)?;
-        Ok(hip)
+        let mut count = 0;
+        // SAFETY: `count` is valid for writes.
+        let status = unsafe { (hip.functions.device_count)(&mut count) };
+        if status == NO_DEVICE || (status == 0 && count < 1) {
+            return Err(Error::NoDevice);
+        }
+        hip.check("hipGetDeviceCount", status)?;
+        let integrated = (0..count)
+            .map(|device| hip.is_integrated(device))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            device: choose_device(&integrated),
+            ..hip
+        })
+    }
+
+    fn is_integrated(&self, device: c_int) -> Result<bool, Error> {
+        let mut value = 0;
+        // SAFETY: `value` is valid for writes.
+        self.check("hipDeviceGetAttribute", unsafe {
+            (self.functions.device_attribute)(&mut value, INTEGRATED, device)
+        })?;
+        Ok(value != 0)
+    }
+
+    /// Makes this thread create its streams, kernels and buffers on the chosen
+    /// device. They can be used from any thread afterwards.
+    pub(super) fn select_device(&self) -> Result<(), Error> {
+        // SAFETY: the call takes no pointer.
+        self.check("hipSetDevice", unsafe {
+            (self.functions.set_device)(self.device)
+        })
     }
 
     /// Marketing name and architecture.
@@ -84,7 +142,7 @@ impl Hip {
         let mut properties = Properties([0; PROPERTIES_LEN]);
         // SAFETY: the buffer is aligned and larger than the struct HIP writes.
         self.check("hipGetDeviceProperties", unsafe {
-            (self.functions.properties)((&raw mut properties).cast(), DEVICE)
+            (self.functions.properties)((&raw mut properties).cast(), self.device)
         })?;
         let text = |at: usize| {
             let field = &properties.0[at..at + NAME_LEN];
@@ -130,7 +188,7 @@ impl Hip {
     }
 }
 
-/// A HIP object, released when dropped.
+/// A HIP object, released when dropped unless the GPU is stuck.
 struct Object {
     pointer: *mut c_void,
     release: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -141,6 +199,9 @@ unsafe impl Send for Object {}
 
 impl Drop for Object {
     fn drop(&mut self) {
+        if is_stuck() {
+            return;
+        }
         // SAFETY: the pointer came from the matching create call and is
         // released once. A failure leaves nothing to act on.
         let _ = unsafe { (self.release)(self.pointer) };
@@ -291,6 +352,10 @@ pub(super) struct Stream {
 impl Stream {
     /// Whether all submitted work is done. Does not wait.
     pub(super) fn is_idle(&self) -> Result<bool, Error> {
+        #[cfg(test)]
+        if PRETEND_BUSY.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         // SAFETY: the stream is live.
         match unsafe { (self.hip.functions.stream_query)(self.object.pointer) } {
             NOT_READY => Ok(false),
@@ -355,5 +420,23 @@ impl Stream {
                 ptr::null_mut(),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_codes_for_no_gpu_are_known() {
+        assert!(means_no_device(100) && means_no_device(101));
+        assert!(!means_no_device(0) && !means_no_device(1));
+    }
+
+    #[test]
+    fn a_graphics_card_wins_over_an_integrated_gpu() {
+        assert_eq!(choose_device(&[true, false, false]), 1);
+        assert_eq!(choose_device(&[false, true]), 0);
+        assert_eq!(choose_device(&[true, true]), 0);
     }
 }

@@ -7,12 +7,20 @@ use std::time::Duration;
 pub enum Error {
     /// This crate can use a GPU only on 64-bit Windows.
     Unsupported,
-    /// A driver library is missing or too old. Expected without an AMD GPU.
+    /// A driver library is missing. Expected without an AMD GPU.
     DriverMissing {
         /// File name of the library.
         library: &'static str,
         /// What the system reported.
         reason: String,
+    },
+    /// The driver library is there but lacks a function, so it is too old or
+    /// damaged.
+    FunctionMissing {
+        /// File name of the library.
+        library: &'static str,
+        /// The function's exported name.
+        function: String,
     },
     /// The driver works but offers no usable GPU.
     NoDevice,
@@ -41,6 +49,9 @@ pub enum Error {
     },
     /// The GPU is still working on a hop that missed its deadline.
     Busy,
+    /// Work of an earlier network never finished. Using the GPU again could hang,
+    /// so it stays off until the program restarts.
+    Stuck,
     /// The GPU reported success without writing a result.
     NoResult,
     /// Sizes or values do not fit the network or this crate's limits.
@@ -54,6 +65,10 @@ impl fmt::Display for Error {
             Self::DriverMissing { library, reason } => write!(
                 f,
                 "cannot use {library} (an AMD GPU and a current driver are needed): {reason}"
+            ),
+            Self::FunctionMissing { library, function } => write!(
+                f,
+                "{library} has no function {function}; the AMD driver is too old or damaged"
             ),
             Self::NoDevice => write!(f, "the AMD driver found no usable GPU"),
             Self::Hip {
@@ -73,6 +88,10 @@ impl fmt::Display for Error {
                 write!(f, "the GPU did not finish within {deadline:?}")
             }
             Self::Busy => write!(f, "the GPU is still busy with an earlier late hop"),
+            Self::Stuck => write!(
+                f,
+                "the GPU never finished earlier work; restart Quietbus to use it again"
+            ),
             Self::NoResult => write!(f, "the GPU reported success but wrote no result"),
             Self::Invalid(reason) => write!(f, "{reason}"),
         }

@@ -8,6 +8,7 @@
 //! until the GPU finishes or the deadline passes.
 
 mod activation;
+mod backend;
 mod error;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod gpu;
@@ -18,11 +19,12 @@ mod network;
 pub mod rnnoise;
 
 pub use activation::Activation;
+pub use backend::HipBackend;
 pub use error::Error;
 pub use gpu::{detect, GpuNetwork};
 pub use network::{Dense, Gru, Network, NetworkBuilder, NetworkState, Slot};
 
-/// The GPU that [`GpuNetwork`] would use.
+/// The GPU that [`GpuNetwork`] would use: a graphics card if there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
     /// Marketing name, such as "AMD Radeon RX 6900 XT".

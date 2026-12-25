@@ -2,27 +2,18 @@
 
 #![allow(clippy::unwrap_used)] // The helpers here are test code too.
 
+mod common;
+
 use std::time::Duration;
 
 use quietbus_hip::rnnoise::{self, Random};
 use quietbus_hip::{
-    detect, Activation, Dense, Error, GpuNetwork, Gru, Network, NetworkBuilder, MAX_DEADLINE,
+    Activation, Dense, Error, GpuNetwork, Gru, Network, NetworkBuilder, MAX_DEADLINE,
 };
 
-/// Loads the network, or prints why this machine cannot.
+/// Loads the network, or returns `None` on a machine without a GPU.
 fn load(network: &Network) -> Option<GpuNetwork> {
-    if let Err(error) = detect() {
-        assert!(
-            matches!(
-                error,
-                Error::Unsupported | Error::DriverMissing { .. } | Error::NoDevice
-            ),
-            "the driver is there but broken: {error}"
-        );
-        eprintln!("skipped: {error}");
-        return None;
-    }
-    Some(GpuNetwork::new(network).unwrap())
+    common::gpu_present().then(|| GpuNetwork::new(network).unwrap())
 }
 
 /// Runs both versions side by side, each with its own memory.
@@ -103,7 +94,9 @@ fn a_missed_deadline_changes_nothing_and_recovers() {
     );
     assert_eq!(output, [9.0; rnnoise::OUTPUTS]);
 
-    // The same hop must work once the late one is done.
+    // Once the late hop is done the next must work. Another input shows that its
+    // result is not the late one's.
+    let input = [-0.25; rnnoise::INPUTS];
     let mut tries = 0;
     while let Err(error) = gpu.run(&mut state, &input, &mut output, MAX_DEADLINE) {
         assert_eq!(error, Error::Busy);
@@ -147,14 +140,15 @@ fn a_loaded_network_can_move_to_another_thread() {
     let Some(mut gpu) = load(&network) else {
         return;
     };
-    let result = std::thread::spawn(move || {
+    let input = [0.1; rnnoise::INPUTS];
+    let mut expected = [0.0; rnnoise::OUTPUTS];
+    network
+        .run_cpu(&mut network.new_state(), &input, &mut expected)
+        .unwrap();
+    let worker = std::thread::spawn(move || {
         let mut output = [0.0; rnnoise::OUTPUTS];
-        gpu.run(
-            &mut network.new_state(),
-            &[0.1; rnnoise::INPUTS],
-            &mut output,
-            MAX_DEADLINE,
-        )
+        gpu.run(&mut network.new_state(), &input, &mut output, MAX_DEADLINE)
+            .map(|()| output)
     });
-    result.join().unwrap().unwrap();
+    assert_eq!(worker.join().unwrap().unwrap(), expected);
 }
