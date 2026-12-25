@@ -1,7 +1,12 @@
 //! What the parts of one strip tell each other and the window.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+
+use quietbus_neural::WorkerHealth;
+
+const WORKER_ENDED: &str = "The noise model stopped because of a fault. \
+                            Turn the mic or the app mix off and on to load it again.";
 
 const LARGE_BLOCKS: &str = "This sound device works in steps too long for the voice model. \
                             Try another device or turn the model off.";
@@ -16,6 +21,10 @@ pub(crate) struct Status {
     /// one clean and one noisy side would sound broken.
     waiting: AtomicUsize,
     has_large_blocks: AtomicBool,
+    /// Blocks played without a model that should have been heard.
+    missed: AtomicU32,
+    /// Tells a model that ended from one that is only late.
+    workers: Mutex<Vec<WorkerHealth>>,
     room: Mutex<Option<String>>,
     model: Mutex<Option<String>>,
 }
@@ -49,6 +58,20 @@ impl Status {
         self.waiting.load(Ordering::Relaxed) == 0
     }
 
+    /// Real-time safe.
+    pub(crate) fn missed(&self) {
+        self.missed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn missed_blocks(&self) -> u32 {
+        self.missed.load(Ordering::Relaxed)
+    }
+
+    /// Called by the loader, before the audio thread has the model.
+    pub(crate) fn watch(&self, worker: WorkerHealth) {
+        lock(&self.workers).push(worker);
+    }
+
     /// Blocks are longer than the model was started for. Real-time safe.
     pub(crate) fn saw_large_block(&self) {
         self.has_large_blocks.store(true, Ordering::Relaxed);
@@ -60,8 +83,10 @@ impl Status {
 
     pub(crate) fn problem(&self) -> Option<String> {
         let model = lock(&self.model).clone();
+        let has_ended = lock(&self.workers).iter().any(|w| !w.is_running());
         let is_late = self.has_large_blocks.load(Ordering::Relaxed);
         model
+            .or_else(|| has_ended.then(|| WORKER_ENDED.into()))
             .or_else(|| is_late.then(|| LARGE_BLOCKS.into()))
             .or_else(|| lock(&self.room).clone())
     }

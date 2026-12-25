@@ -103,6 +103,12 @@ pub trait NoiseFactory: Send + Sync {
         None
     }
 
+    /// Blocks this strip's newest stream played without its neural model, because
+    /// the model was late. Blocks for which `process` failed are not included.
+    fn missed_blocks(&self, _strip: &StripId) -> u32 {
+        0
+    }
+
     /// Starts learning the room from the mic strip built last, and forgets any
     /// earlier attempt.
     ///

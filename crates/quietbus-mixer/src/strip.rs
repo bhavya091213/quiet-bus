@@ -108,6 +108,7 @@ impl Strip {
         let (noise_problem, noise_failures) = match stats {
             Some(_) => {
                 let (problem, failures) = self.health.read();
+                let failures = failures.saturating_add(factory.missed_blocks(id));
                 (problem.or_else(|| factory.problem(id)), failures)
             }
             None => (None, 0),
