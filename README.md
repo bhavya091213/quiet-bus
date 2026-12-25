@@ -49,7 +49,20 @@ packaging/macos/build-app.sh                        # target/macos/Quietbus.app
 drivers/macos/scripts/build.sh                      # the virtual mic
 ```
 
-The build scripts install nothing.
+The build scripts install nothing. To try the app with your own mic and apps,
+follow [docs/MAC-TEST.md](docs/MAC-TEST.md).
+
+## Remove the virtual mic on a Mac
+
+Dragging Quietbus.app to the Trash leaves Quietbus Mic installed. Remove the mic
+first. This asks for your password, and all sound stops for a moment:
+
+```bash
+bash /Applications/Quietbus.app/Contents/Resources/uninstall-mic/uninstall.sh
+```
+
+If you built it from source, run `drivers/macos/scripts/uninstall.sh` instead.
+Both move the driver into your Library folder and delete nothing.
 
 ## Plugins and the Mac's library check
 
@@ -59,10 +72,16 @@ opens them must switch that check off with the entitlement
 `com.apple.security.cs.disable-library-validation`.
 
 The trade-off: that program will then run any library it is pointed at, and the
-code gets the program's permissions. Only the scanner has the entitlement today.
-It is a separate process that never asks for the microphone. The app itself
-keeps the check. Hosting plugins inside the app will need the entitlement there
-too, and a harmful plugin could then use the app's microphone access.
+code gets the program's permissions. Only the scanner has the entitlement today,
+and the app itself keeps the check.
+
+The scanner is a separate process, so a plugin that crashes does not take the
+mixer down. That is not proven to protect your privacy. macOS treats a program
+started by Quietbus as part of Quietbus, so a harmful plugin might be able to use
+your microphone while it is only being scanned. This has to be tested before
+anything starts the scanner. Hosting plugins inside the app will need the
+entitlement there too, and a harmful plugin could then use the app's microphone
+access.
 
 ## Layout
 

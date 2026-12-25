@@ -3,8 +3,8 @@
 # folder. Nothing is deleted. Uses sudo for the move and to restart Core Audio,
 # which cuts off all sound for a moment.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source scripts/common.sh
+# Quietbus.app carries a copy of this file and common.sh, side by side.
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 require_normal_user
 [[ -e "$installed" ]] || { echo "Quietbus Mic is not installed."; exit 0; }

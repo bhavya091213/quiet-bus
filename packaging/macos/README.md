@@ -1,8 +1,8 @@
 # Packaging for macOS
 
 Builds `Quietbus.app` and an installer for Apple silicon Macs with macOS 14.4 or
-later. These scripts install nothing and never use `sudo`. You need Rust and
-Xcode's command line tools.
+later. These scripts install nothing and never use `sudo`. You need Rust from
+rustup and Xcode's command line tools.
 
 ```bash
 packaging/macos/build-app.sh   # target/macos/Quietbus.app
@@ -17,7 +17,10 @@ packaging/macos/build-pkg.sh --driver drivers/macos/build/QuietbusMic.driver
 ```
 
 In that installer the user can untick the driver. Installing it restarts Core
-Audio, which stops all sound for a moment. The welcome page says so.
+Audio, which stops all sound for a moment. The welcome page says so, and how to
+remove the driver: the app carries `uninstall.sh` in
+`Contents/Resources/uninstall-mic`. Moving the app to the Trash does not remove
+the driver.
 
 ## Settings
 
@@ -45,8 +48,16 @@ because they need a paid Apple account.
   `Developer ID Installer` certificate and notarised as well.
 - The driver needs its own Developer ID signature: see
   `drivers/macos/scripts/sign.sh`.
-- The app carries only Quietbus's own licence. The notices of the Rust libraries
-  it contains must be added before a release.
+- The app must carry the licences of everything inside it. `build-app.sh` puts
+  these in `Contents/Resources`, and `verify-app.sh` stops when one is missing:
+
+| File | Covers |
+|---|---|
+| `LICENSE` | Quietbus |
+| `THIRD_PARTY.md` | The DeepFilterNet3 and RNNoise models, Slint and the font |
+| `OFL.txt` | The Barlow font |
+| `RUST-CRATES.txt` | The Rust libraries |
+| `RUST-STANDARD-LIBRARY.html` | Rust's own library |
 
 ## Files
 
@@ -55,7 +66,11 @@ because they need a paid Apple account.
 | `Info.plist` | Bundle identifier, minimum macOS and the permission messages |
 | `Quietbus.entitlements` | Lets the hardened runtime use the microphone |
 | `PluginScan.entitlements` | Lets only the plugin scanner load libraries from other developers |
+| `crate-licences.py` | Collects the licence texts of the Rust libraries |
+| `licences/` | Texts that some libraries leave out of their packages, from their repositories |
 | `verify-app.sh` | Checks a finished app without running it |
+| `test-verify-app.sh` | Checks that damaged copies of the built app are rejected |
+| `test-crate-licences.sh` | Checks that a library without a licence text stops the build |
 | `notarise.sh` | Sends the app to Apple; `build-app.sh` calls it |
 | `test-notary-settings.sh` | Checks that incomplete notary settings stop the build |
 | `icon/make-icon.sh` | Redraws `Quietbus.icns` from `draw.swift` |
