@@ -59,6 +59,40 @@ Both match the official streaming code on the same input: the largest difference
 is 1.2e-6 for DPDFNet-2 and 5.2e-7 for DPDFNet-8, where full scale is 1.
 `crates/quietbus-neural/reference/official.py` runs the official side.
 
+### Core ML on Apple silicon: first measurements
+
+Nothing here ships yet: `Accelerator` still runs on the CPU, and says so.
+`reference/to_coreml.py` in `quietbus-neural` converts the official files, one frame
+per call. Apple M5 Max, macOS 27.2, **busy machine** (load average 110 to 230), 200
+frames back to back with `reference/coreml_probe.py`. Times are per 10 ms frame and
+include Python's overhead. Under this load the worst times mostly show the queue for
+a CPU core.
+
+| Model | Precision | Core ML setting | Median | 99th percentile | Worst | Process CPU |
+|---|---|---|---|---|---|---|
+| DeepFilterNet3 | 32 bit | CPU only | 0.48 ms | 33 ms | 47 ms | 0.55 ms |
+| DeepFilterNet3 | 16 bit | CPU and Neural Engine | 0.46 ms | 53 ms | 78 ms | 0.51 ms |
+| DeepFilterNet3 | 16 bit | CPU and GPU | 0.77 ms | 79 ms | 103 ms | 0.79 ms |
+| DPDFNet-2 | 32 bit | CPU only | 1.03 ms | 47 ms | 74 ms | 1.17 ms |
+| DPDFNet-2 | 32 bit | CPU and Neural Engine | 1.00 ms | 73 ms | 103 ms | 1.05 ms |
+| DPDFNet-2 | 32 bit | CPU and GPU | 1.87 ms | 74 ms | 173 ms | 1.21 ms |
+
+- **Every row ran on the CPU, as far as Core ML tells.** `MLComputePlan` prefers the
+  CPU for every operator in every setting. In 16 bit the other devices support all
+  operators of DeepFilterNet3 and nearly all of DPDFNet-2, so this is Core ML's
+  choice. The Neural Engine takes no 32-bit operators.
+- **Metal is worse.** Forced onto the GPU with MPSGraph (`reference/metal_probe.swift`,
+  500 frames, one every 10 ms, 16 bit, random input), DeepFilterNet3 took 3.3 ms in
+  the median, 22 ms at the 99th percentile, 55 ms at worst and 2.3 ms of CPU.
+  DPDFNet-2 took 20, 34 and 40 ms and 28 ms of CPU: it cannot keep up.
+- The Neural Engine itself has no figure: no public setting found so far forces it.
+- **Difference from onnxruntime on the CPU.** DeepFilterNet3: 8e-7 on the gains and
+  4e-7 on the filter in 32 bit, 0.008 and 0.005 in 16 bit. DPDFNet-2: 3.4e-6 of full
+  scale in 32 bit (52 dB below the signal). In 16 bit its output is wrong.
+- **The gain is Core ML's CPU code.** About 1.1 ms of CPU for DPDFNet-2, against 4.9 ms
+  for tract above. Those were separate runs under different loads; repeat them side
+  by side before switching.
+
 ### Why DeepFilterNet3 scored 6.9 dB
 
 The low SI-SDR on DeepFilterNet's own sample (`assets/noisy_snr0.wav` against
