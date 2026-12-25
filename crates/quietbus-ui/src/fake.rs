@@ -47,6 +47,8 @@ struct World {
     slots: Vec<Slot>,
     next_id: u64,
     mic_starts: usize,
+    /// How long the pretend driver takes to open the mic.
+    opening_time: Duration,
     last_route: Option<MicRoute>,
     frame: u64,
 }
@@ -105,6 +107,7 @@ impl Default for FakePlatform {
             slots: Vec::new(),
             next_id: 0,
             mic_starts: 0,
+            opening_time: Duration::ZERO,
             last_route: None,
             frame: 0,
         })))
@@ -130,6 +133,11 @@ impl FakePlatform {
     /// Removes the virtual mic, as on a computer without the driver.
     pub fn remove_virtual_mic(&self) {
         self.change(|w| w.cable = None);
+    }
+
+    /// Makes the mic slow to open, as some drivers are.
+    pub fn open_slowly(&self, time: Duration) {
+        self.world().opening_time = time;
     }
 
     /// Sets what the system says about microphone access.
@@ -396,6 +404,8 @@ impl Platform for FakePlatform {
         route: MicRoute,
         processor: ProcessorFactory,
     ) -> Result<Box<dyn ActiveStream>, PlatformError> {
+        let opening_time = self.world().opening_time;
+        std::thread::sleep(opening_time);
         let stream = self.open(None, processor)?;
         let mut world = self.world();
         world.mic_starts += 1;

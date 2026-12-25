@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 quietbus-core.workspace = true
 quietbus-dsp.workspace = true
+quietbus-mixer.workspace = true
 cpu-time = "1"
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "system-tray", "unstable-winit-030"] }
 

@@ -293,6 +293,14 @@ impl Mixer {
         self.strip(id).map_or(0.0, Strip::peak)
     }
 
+    /// The [`Mixer::level`] of every app that runs, with its
+    /// [`AppSnapshot::number`].
+    pub fn app_levels(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let apps = self.apps.iter().enumerate();
+        apps.filter(|(_, app)| app.is_present)
+            .map(|(number, app)| (number, app.strip.peak()))
+    }
+
     /// Everything a window shows.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
