@@ -29,14 +29,17 @@ pub struct NoiseAmounts {
 }
 
 impl NoiseAmounts {
-    pub(crate) fn new(settings: &DenoiseSettings) -> Self {
+    /// Starts with the amounts in `settings`.
+    #[must_use]
+    pub fn new(settings: &DenoiseSettings) -> Self {
         Self {
             room: AtomicU32::new(settings.room_amount.to_bits()),
             model: AtomicU32::new(settings.model_amount.to_bits()),
         }
     }
 
-    pub(crate) fn store(&self, settings: &DenoiseSettings) {
+    /// Takes the amounts from `settings`. Safe while audio runs.
+    pub fn store(&self, settings: &DenoiseSettings) {
         self.room
             .store(settings.room_amount.to_bits(), Ordering::Relaxed);
         self.model
@@ -93,6 +96,12 @@ pub trait NoiseFactory: Send + Sync {
     /// Says in plain words why it could not start. The strip then runs without
     /// noise removal and shows the reason.
     fn build(&self, request: NoiseRequest) -> Result<Option<Box<dyn Denoiser>>, String>;
+
+    /// What went wrong in a strip's newest remover after [`Self::build`], such as
+    /// a model that failed while loading in the background.
+    fn problem(&self, _strip: &StripId) -> Option<String> {
+        None
+    }
 
     /// Starts learning the room from the mic strip built last, and forgets any
     /// earlier attempt.

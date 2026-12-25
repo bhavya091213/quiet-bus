@@ -80,6 +80,16 @@ pub const MODELS: [(NeuralModel, &str, &str); 5] = [
     (NeuralModel::DpdfNet8, "DPDFNet-8", "Heaviest"),
 ];
 
+/// The rows of [`MODELS`] that this build can run, which are all the window lists.
+#[must_use]
+pub fn included_models(
+    library: &dyn NoiseLibrary,
+) -> Vec<(NeuralModel, &'static str, &'static str)> {
+    let rows = MODELS.into_iter();
+    rows.filter(|(model, ..)| library.latency_frames(*model).is_some())
+        .collect()
+}
+
 /// Ready-made combinations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {

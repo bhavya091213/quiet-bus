@@ -32,3 +32,7 @@ quietbus-dsp = { path = "crates/quietbus-dsp" }
 quietbus-core = { path = "crates/quietbus-core" }
 quietbus-macos = { path = "crates/quietbus-macos" }
 quietbus-windows = { path = "crates/quietbus-windows" }
+quietbus-denoise = { path = "crates/quietbus-denoise" }
+quietbus-mixer = { path = "crates/quietbus-mixer" }
+quietbus-neural = { path = "crates/quietbus-neural" }
+quietbus-noise = { path = "crates/quietbus-noise" }

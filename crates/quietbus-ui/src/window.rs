@@ -14,7 +14,7 @@ use crate::cpu::CpuMeter;
 use crate::generated::{ChoiceView, Desk, KnobView, MixerWindow, Ruler, StripView};
 use crate::meter::{ruler_position, Needle};
 use crate::mixer::{Condition, Mixer};
-use crate::noise::{Preset, COMPUTE, MODELS};
+use crate::noise::{included_models, Preset, COMPUTE};
 use crate::strip::{Effect, Strip, KNOBS};
 use crate::view;
 
@@ -382,12 +382,11 @@ impl DeskWindow {
                 m.set_noise(noise);
             }
         });
-        on!(
-            on_choose_model,
-            |m, i| if let Some((model, ..)) = at(&MODELS, i) {
-                noise!(m, model = model);
-            }
-        );
+        on!(on_choose_model, |m, i| if let Some((model, ..)) =
+            at(&included_models(m.noise_library()), i)
+        {
+            noise!(m, model = model);
+        });
         on!(
             on_choose_compute,
             |m, i| if let Some((target, _)) = at(&COMPUTE, i) {

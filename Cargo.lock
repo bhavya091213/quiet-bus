@@ -3932,6 +3932,8 @@ dependencies = [
  "libc",
  "quietbus-core",
  "quietbus-dsp",
+ "quietbus-mixer",
+ "quietbus-noise",
  "realfft",
 ]
 
@@ -3971,6 +3973,18 @@ dependencies = [
  "rtrb",
  "tract-onnx",
  "tract-pulse",
+]
+
+[[package]]
+name = "quietbus-noise"
+version = "0.1.0"
+dependencies = [
+ "quietbus-core",
+ "quietbus-denoise",
+ "quietbus-mixer",
+ "quietbus-neural",
+ "rtrb",
+ "serde_json",
 ]
 
 [[package]]

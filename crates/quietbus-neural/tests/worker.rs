@@ -198,3 +198,22 @@ fn refuses_what_it_cannot_do() {
     let error = NeuralDenoiser::new(broken, NeuralOptions::default()).err();
     assert!(matches!(error, Some(NeuralError::Load(_))));
 }
+
+#[test]
+fn the_delay_is_known_before_a_model_loads() {
+    for model in [NeuralModel::RnNoise, NeuralModel::DeepFilterNet3] {
+        for sample_rate in [44_100, 48_000, 96_000] {
+            let options = || NeuralOptions {
+                sample_rate,
+                max_block: 100,
+                ..NeuralOptions::default()
+            };
+            let promised = quietbus_neural::latency_frames(model, &options());
+            let built = build(model, options()).unwrap();
+            assert_eq!(promised, Some(built.latency_frames()));
+        }
+    }
+    let options = NeuralOptions::default();
+    let missing = quietbus_neural::latency_frames(NeuralModel::DpdfNet8, &options);
+    assert_eq!(missing, None);
+}

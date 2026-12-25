@@ -15,6 +15,8 @@ pub struct RnNoise {
 }
 
 impl RnNoise {
+    pub(crate) const DELAY_HOPS: usize = 1;
+
     /// Loads the built-in weights.
     #[must_use]
     pub fn new() -> Self {
@@ -38,7 +40,7 @@ impl FrameModel for RnNoise {
     }
 
     fn delay_hops(&self) -> usize {
-        1
+        Self::DELAY_HOPS
     }
 
     fn reset(&mut self) -> Result<(), ModelError> {

@@ -91,7 +91,7 @@ impl Remote {
             .recv()
             .unwrap_or_else(|_| Err("the model's thread ended early".into()))
             .map_err(NeuralError::Load)?;
-        let latency = (delay_hops + 1) * HOP + slack;
+        let latency = Self::latency_for(delay_hops, slack);
         let remote = Self {
             to_worker,
             from_worker,
@@ -104,6 +104,11 @@ impl Remote {
             stop,
         };
         Ok((remote, compute))
+    }
+
+    /// One hop to collect, the model's own delay and the worker's time.
+    pub(crate) fn latency_for(delay_hops: usize, slack: usize) -> usize {
+        (delay_hops + 1) * HOP + slack
     }
 
     pub(crate) fn latency(&self) -> usize {

@@ -6,7 +6,7 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::generated::{ChoiceView, KnobView, StripView};
 use crate::mixer::{App, Condition, Mixer};
-use crate::noise::{delay_in_words, frames_to_ms, Preset, RoomSample, COMPUTE, MODELS};
+use crate::noise::{delay_in_words, frames_to_ms, included_models, Preset, RoomSample, COMPUTE};
 use crate::strip::{decibels, Effect, Strip, KNOBS};
 
 /// Key of the mic strip. Apps follow it in the order they were first seen.
@@ -114,22 +114,23 @@ pub fn presets(mixer: &Mixer) -> Vec<ChoiceView> {
 }
 
 pub fn models(mixer: &Mixer) -> Vec<ChoiceView> {
-    let views = MODELS.map(|(model, label, note)| {
-        let latency = mixer.noise_library().latency_frames(model);
-        let detail = match latency {
-            None => "Not included".into(),
-            Some(0) => "No delay".into(),
-            Some(frames) => format!("+{:.0} ms", frames_to_ms(frames)),
+    let library = mixer.noise_library();
+    let rows = included_models(library).into_iter();
+    rows.map(|(model, label, note)| {
+        let frames = library.latency_frames(model).unwrap_or(0);
+        let detail = match frames {
+            0 => "No delay".into(),
+            frames => format!("+{:.0} ms", frames_to_ms(frames)),
         };
         ChoiceView {
             label: label.into(),
             note: note.into(),
             detail: detail.into(),
             selected: mixer.mic.noise.model == model,
-            enabled: latency.is_some(),
+            enabled: true,
         }
-    });
-    views.into()
+    })
+    .collect()
 }
 
 pub fn compute(mixer: &Mixer) -> Vec<ChoiceView> {
@@ -236,11 +237,11 @@ mod tests {
     }
 
     #[test]
-    fn models_missing_from_the_build_cannot_be_picked() {
+    fn models_missing_from_the_build_are_not_listed() {
         let models = models(&mixer());
         assert_eq!(models[1].detail, "+20 ms");
-        assert_eq!(models[4].detail, "Not included");
-        assert!(!models[4].enabled);
+        assert!(models.iter().all(|m| m.enabled));
+        assert!(models.iter().all(|m| m.label != "DPDFNet-8"));
     }
 
     #[test]
