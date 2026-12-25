@@ -103,16 +103,11 @@ impl Render {
         let rate = self.open.format.sample_rate;
         let mut fill = RenderFill::new(self.open.period_frames, self.open.buffer_frames, rate);
         let mut stall = StallWatch::default();
-        stall.wrote(fill.level());
+        stall.wrote(fill.before_start());
         meters.set_queued_ms(milliseconds(fill.level(), rate));
-        // SAFETY: the client is initialised and its event is set. The silence
-        // fits the empty buffer, and the flag means its bytes are never read.
-        unsafe {
-            service.GetBuffer(fill.level())?;
-            let silent = AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
-            service.ReleaseBuffer(fill.level(), silent)?;
-            self.open.client.Start()?;
-        }
+        write_silence(&service, fill.before_start())?;
+        // SAFETY: the client is initialised and its event is set.
+        unsafe { self.open.client.Start()? };
         loop {
             let wake = next_wake(stop, &self.open.wake)?;
             if wake == Wake::Stop {
@@ -130,15 +125,17 @@ impl Render {
                     Progress::Stuck => return Err(Error::from_hresult(ERROR_TIMEOUT.to_hresult())),
                 }
             }
-            let (frames, ran_empty) = fill.on_wake(waiting);
-            if ran_empty {
+            let refill = fill.on_wake(waiting);
+            if refill.ran_empty {
                 meters.count_loss();
             }
             meters.set_queued_ms(milliseconds(fill.level(), rate));
-            if frames > 0 {
-                self.write(&service, frames, source)?;
+            match refill.frames {
+                0 => {}
+                frames if refill.is_warm_up => write_silence(&service, frames)?,
+                frames => self.write(&service, frames, source)?,
             }
-            stall.wrote(waiting + frames);
+            stall.wrote(waiting + refill.frames);
         }
         // SAFETY: the client was started above.
         unsafe { self.open.client.Stop() }
@@ -164,6 +161,16 @@ impl Render {
             format.write_pair(block, channels, self.layout.first_channel, bytes);
             service.ReleaseBuffer(frames, 0)
         }
+    }
+}
+
+/// Queues silence without touching the source. `frames` must fit the free space.
+fn write_silence(service: &IAudioRenderClient, frames: u32) -> Result<(), Error> {
+    // SAFETY: Windows fails GetBuffer when the frames do not fit. The flag means
+    // that the buffer's bytes are never read.
+    unsafe {
+        service.GetBuffer(frames)?;
+        service.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
     }
 }
 
