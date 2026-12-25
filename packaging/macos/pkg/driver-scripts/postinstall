@@ -1,0 +1,9 @@
+#!/bin/bash
+# Run by Installer after it copies the driver. $3 is the disk it installed on.
+set -euo pipefail
+
+# Core Audio only looks for drivers when it starts. macOS starts it again itself.
+if [[ "${3:-/}" == / ]]; then
+  killall coreaudiod ||
+    echo "Could not restart Core Audio. Restart the Mac to finish." >&2
+fi

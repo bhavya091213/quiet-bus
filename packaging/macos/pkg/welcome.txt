@@ -1,0 +1,1 @@
+This installs Quietbus in your Applications folder.

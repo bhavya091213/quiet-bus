@@ -7,6 +7,15 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch or pull request stops the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Incremental files make the cache bigger and a clean CI build no faster.
+  CARGO_INCREMENTAL: 0
+
 jobs:
   check:
     strategy:
@@ -17,6 +26,53 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: check-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: check-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  # Builds what a Mac user would install, signed ad hoc. It uses no secrets and
+  # installs nothing.
+  macos-package:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+      - id: rust
+        run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/release
+            target/aarch64-apple-darwin
+          key: package-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: package-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+      - name: Build and test the driver
+        if: hashFiles('drivers/macos/CMakeLists.txt') != ''
+        run: drivers/macos/scripts/build.sh
+      - name: Test the notary settings check
+        run: packaging/macos/test-notary-settings.sh
+      - name: Build and verify the app
+        run: packaging/macos/build-app.sh
+      - name: Build the installer
+        run: |
+          driver=drivers/macos/build/QuietbusMic.driver
+          if [[ -d "$driver" ]]; then
+            packaging/macos/build-pkg.sh --driver "$driver"
+          else
+            packaging/macos/build-pkg.sh
+          fi

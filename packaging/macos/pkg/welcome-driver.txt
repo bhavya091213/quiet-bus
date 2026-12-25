@@ -1,0 +1,3 @@
+This installs Quietbus in your Applications folder, and a virtual microphone called Quietbus Mic that you can select in Zoom, Discord or a game.
+
+Installing the microphone restarts the Mac's audio system. All sound stops for a moment, so leave any call before you continue.
