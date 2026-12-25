@@ -39,9 +39,12 @@ component() {
     "$@" "$part"
 
   # A relocatable package updates any other copy Installer finds, such as this
-  # build, and leaves the real folder empty.
+  # build, and leaves the real folder empty. Some versions of pkgbuild make one.
   pkgutil --expand "$part" "$work/$name-expanded"
-  if xmllint --xpath '//relocate/bundle' "$work/$name-expanded/PackageInfo" >/dev/null 2>&1; then
+  perl -0pi -e 's{<relocate>.*?</relocate>}{<relocate/>}s' "$work/$name-expanded/PackageInfo"
+  pkgutil --flatten "$work/$name-expanded" "$part"
+  pkgutil --expand "$part" "$work/$name-checked"
+  if xmllint --xpath '//relocate/bundle' "$work/$name-checked/PackageInfo" >/dev/null 2>&1; then
     fail "$name.pkg is relocatable"
   fi
 }
