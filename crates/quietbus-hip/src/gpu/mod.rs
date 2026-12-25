@@ -28,6 +28,9 @@ const DONE_AT: usize = 2 * MAX_VALUES * WORD;
 const SHARED_LEN: usize = DONE_AT + WORD;
 
 /// How long dropping a network waits for late work before leaking its memory.
+/// Between two looks at the GPU. A run takes about a millisecond, so watching it
+/// without a break would keep a CPU core busy.
+const POLL: Duration = Duration::from_micros(100);
 const DROP_PATIENCE: Duration = Duration::from_millis(500);
 
 struct Driver {
@@ -268,7 +271,7 @@ impl GpuNetwork {
             if start.elapsed() >= deadline {
                 return Err(Error::DeadlineMissed { deadline });
             }
-            std::thread::yield_now();
+            std::thread::sleep(POLL);
         }
         self.in_flight = false;
         // A single driver call can outlast the deadline.
