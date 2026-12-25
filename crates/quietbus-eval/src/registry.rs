@@ -1,8 +1,12 @@
 //! Every noise removal choice the tool can measure.
 
 use std::error::Error;
+use std::sync::Arc;
+use std::time::Duration;
 
-use quietbus_core::denoise::{DenoiseFailed, Denoiser};
+use quietbus_core::denoise::{DenoiseFailed, DenoiseSettings, Denoiser, NeuralModel};
+use quietbus_mixer::{NoiseAmounts, NoiseFactory, NoiseRequest, StripId};
+use quietbus_noise::{NoiseOptions, NoiseRemoval};
 
 /// The stream a denoiser is built for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,42 +79,68 @@ impl Choice {
     }
 }
 
-/// All choices, in table order. Adding a denoiser takes one line here:
-///
-/// ```ignore
-/// Choice::new("room", Pace::Fast, room),
-/// Choice::new("rnnoise", Pace::RealTime, |s| neural(NeuralModel::RnNoise, s)),
-/// ```
-///
-/// and one builder per crate:
-///
-/// ```ignore
-/// fn room(s: Setup) -> Built {
-///     let (mut control, denoiser) = RoomDenoiser::new(s.sample_rate as f32)?;
-///     // Shorter than the noise that opens a scene.
-///     control.start_learning(Duration::from_secs(4))?;
-///     // A refused room passes audio through, which must not look like a score.
-///     Ok(Started::new(denoiser).with_status(move || match control.take_learned() {
-///         Some(Ok(_)) => None,
-///         Some(Err(reason)) => Some(format!("room not learned: {reason}")),
-///         None => Some("room not learned: the audio ended first".into()),
-///     }))
-/// }
-///
-/// fn neural(model: NeuralModel, s: Setup) -> Built {
-///     let options = NeuralOptions {
-///         sample_rate: s.sample_rate,
-///         max_block: s.max_block,
-///         ..NeuralOptions::default()
-///     };
-///     Ok(Started::new(quietbus_neural::build(model, options)?))
-/// }
-/// ```
+/// All choices, in table order. They are built by the factory that the app
+/// uses, so a new model takes one line here.
 #[must_use]
 pub fn choices() -> Vec<Choice> {
-    vec![Choice::new("none", Pace::Fast, |s| {
-        Ok(Started::new(Untouched(s)))
-    })]
+    use NeuralModel::{DeepFilterNet3, RnNoise};
+    vec![
+        Choice::new("none", Pace::Fast, |s| Ok(Started::new(Untouched(s)))),
+        Choice::new("room", Pace::Fast, |s| joined(s, true, NeuralModel::None)),
+        Choice::new("rnnoise", Pace::RealTime, |s| joined(s, false, RnNoise)),
+        Choice::new("room+rnnoise", Pace::RealTime, |s| joined(s, true, RnNoise)),
+        Choice::new("dfn3", Pace::RealTime, |s| joined(s, false, DeepFilterNet3)),
+        Choice::new("room+dfn3", Pace::RealTime, |s| {
+            joined(s, true, DeepFilterNet3)
+        }),
+    ]
+}
+
+/// The room profile, a model or both, with the amounts a new user gets.
+fn joined(setup: Setup, room_profile: bool, model: NeuralModel) -> Built {
+    let options = NoiseOptions {
+        max_block: setup.max_block,
+        ..NoiseOptions::default()
+    };
+    let noise = NoiseRemoval::new(options);
+    let settings = DenoiseSettings {
+        room_profile,
+        model,
+        ..DenoiseSettings::default()
+    };
+    let built = noise.build(NoiseRequest {
+        strip: StripId::Mic,
+        channel: 0,
+        sample_rate: setup.sample_rate as f32,
+        settings,
+        amounts: Arc::new(NoiseAmounts::new(&settings)),
+        room_profile: None,
+    })?;
+    let denoiser = built.ok_or("nothing to remove")?;
+    // The app plays on meanwhile; here it would only shorten the lead-in.
+    while noise.is_loading(&StripId::Mic) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if room_profile {
+        // Takes less time than the noise that opens a scene.
+        noise.start_learning()?;
+    }
+    let status = move || {
+        if let Some(problem) = noise.problem(&StripId::Mic) {
+            return Some(problem);
+        }
+        // A refused room passes audio through, which must not look like a score.
+        match noise.take_learned() {
+            _ if !room_profile => None,
+            Some(Ok(_)) => None,
+            Some(Err(reason)) => Some(format!("room not learned: {reason}")),
+            None => Some("room not learned: the audio ended first".into()),
+        }
+    };
+    Ok(Started {
+        denoiser,
+        status: Some(Box::new(status)),
+    })
 }
 
 /// Looks a choice up by its name.

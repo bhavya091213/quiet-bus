@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use quietbus_core::denoise::{DenoiseFailed, Denoiser, NeuralModel};
-use quietbus_mixer::{NoiseAmounts, NoiseFactory, NoiseRequest, RoomProfile};
+use quietbus_mixer::{NoiseAmounts, NoiseFactory, NoiseRequest, RoomProfile, StripId};
 
 const DELAY: usize = 960;
 
@@ -13,6 +13,8 @@ pub struct FakeNoise {
     pub requests: Mutex<Vec<NoiseRequest>>,
     /// Makes every build fail with this reason.
     pub broken: Mutex<Option<String>>,
+    /// Reported for every strip, as if a model failed after its stream opened.
+    pub late_problem: Mutex<Option<String>>,
     pub progress: Mutex<Option<f32>>,
     pub learned: Mutex<Option<Result<RoomProfile, String>>>,
 }
@@ -45,6 +47,10 @@ impl NoiseFactory for FakeNoise {
             amounts: request.amounts,
             delay: self.latency_frames(request.settings.model).unwrap_or(0),
         })))
+    }
+
+    fn problem(&self, _strip: &StripId) -> Option<String> {
+        self.late_problem.lock().unwrap().clone()
     }
 
     fn start_learning(&self) -> Result<(), String> {

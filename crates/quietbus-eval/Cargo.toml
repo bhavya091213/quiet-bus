@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 quietbus-core.workspace = true
 quietbus-dsp.workspace = true
+quietbus-mixer.workspace = true
+quietbus-noise.workspace = true
 hound = "3.5"
 realfft = "3.5"
 

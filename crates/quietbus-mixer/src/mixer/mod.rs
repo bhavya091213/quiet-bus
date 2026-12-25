@@ -323,9 +323,11 @@ impl Mixer {
             number,
             name: app.app.name.clone(),
             is_playing: app.app.is_playing,
-            strip: app
-                .strip
-                .snapshot(self.app_condition(app), self.noise.as_ref()),
+            strip: app.strip.snapshot(
+                &StripId::App(app.app.id.clone()),
+                self.app_condition(app),
+                self.noise.as_ref(),
+            ),
         }
     }
 
@@ -333,10 +335,11 @@ impl Mixer {
         let noise = self.mic.strip.config().noise;
         let matches = |p: &Preset| p.apply(noise, self.noise.as_ref()) == Some(noise);
         MicSnapshot {
-            strip: self
-                .mic
-                .strip
-                .snapshot(self.mic_condition(), self.noise.as_ref()),
+            strip: self.mic.strip.snapshot(
+                &StripId::Mic,
+                self.mic_condition(),
+                self.noise.as_ref(),
+            ),
             is_on: self.config.mic_on,
             inputs: self.mic.inputs.clone(),
             input: self.mic_input().cloned(),

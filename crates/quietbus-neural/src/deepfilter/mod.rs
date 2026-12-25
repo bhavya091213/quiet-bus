@@ -32,6 +32,8 @@ pub struct DeepFilterNet3 {
 }
 
 impl DeepFilterNet3 {
+    pub(crate) const DELAY_HOPS: usize = LOOKAHEAD + 1;
+
     /// Loads the built-in weights. Only the CPU exists so far, so every target
     /// runs there; [`FrameModel::compute`] says so.
     ///
@@ -95,7 +97,7 @@ impl FrameModel for DeepFilterNet3 {
     }
 
     fn delay_hops(&self) -> usize {
-        LOOKAHEAD + 1
+        Self::DELAY_HOPS
     }
 
     fn reset(&mut self) -> Result<(), ModelError> {

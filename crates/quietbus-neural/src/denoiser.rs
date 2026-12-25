@@ -13,6 +13,29 @@ const RATES: std::ops::RangeInclusive<u32> = 16_000..=192_000;
 const MAX_BLOCK: usize = 16_384;
 const MAX_DEADLINE_MS: f32 = 500.0;
 
+/// Time the worker gets, in model frames. `None` for options out of range.
+fn slack(options: &NeuralOptions) -> Option<usize> {
+    let block_ok = (1..=MAX_BLOCK).contains(&options.max_block);
+    let deadline_ok = (0.0..=MAX_DEADLINE_MS).contains(&options.deadline_ms);
+    if !RATES.contains(&options.sample_rate) || !block_ok || !deadline_ok {
+        return None;
+    }
+    let (device, internal) = (options.sample_rate as usize, MODEL_RATE as usize);
+    let deadline = (options.deadline_ms * MODEL_RATE as f32 / 1_000.0) as usize;
+    Some((options.max_block * internal).div_ceil(device) + deadline)
+}
+
+/// Whole delay of a model that is `delay_hops` behind, in device frames.
+pub(crate) fn latency(delay_hops: usize, options: &NeuralOptions) -> Option<usize> {
+    let model = Remote::latency_for(delay_hops, slack(options)?);
+    let (device, internal) = (options.sample_rate as usize, MODEL_RATE as usize);
+    Some(if device == internal {
+        model
+    } else {
+        Plan::new(device, internal, model).latency()
+    })
+}
+
 /// A neural model as the mic chain sees it.
 pub struct NeuralDenoiser {
     remote: Remote,
@@ -40,14 +63,8 @@ impl NeuralDenoiser {
     /// Returns an error for options out of range, or when the model cannot start.
     pub fn new(load: ModelLoader, options: NeuralOptions) -> Result<Self, NeuralError> {
         let rate = options.sample_rate;
-        let block_ok = (1..=MAX_BLOCK).contains(&options.max_block);
-        let deadline_ok = (0.0..=MAX_DEADLINE_MS).contains(&options.deadline_ms);
-        if !RATES.contains(&rate) || !block_ok || !deadline_ok {
-            return Err(NeuralError::BadOptions);
-        }
+        let slack = slack(&options).ok_or(NeuralError::BadOptions)?;
         let (device, internal) = (rate as usize, MODEL_RATE as usize);
-        let deadline = (options.deadline_ms * MODEL_RATE as f32 / 1_000.0) as usize;
-        let slack = (options.max_block * internal).div_ceil(device) + deadline;
         let (remote, compute) = Remote::start(load, slack, options)?;
         let (converter, latency) = if device == internal {
             (None, remote.latency())
@@ -78,15 +95,48 @@ impl NeuralDenoiser {
     }
 }
 
+/// How two resampling filters and a model add up to whole device frames.
+struct Plan {
+    dev: usize,
+    int: usize,
+    half_in: usize,
+    half_out: usize,
+    /// Delay of the model and the second filter, in device frames.
+    rest: usize,
+}
+
+impl Plan {
+    fn new(device: usize, internal: usize, model_latency: usize) -> Self {
+        let divisor = gcd(device, internal);
+        let (dev, int) = (device / divisor, internal / divisor);
+        let half_out = taps(dev, int) / 2;
+        Self {
+            dev,
+            int,
+            half_in: taps(int, dev) / 2,
+            half_out,
+            // Lengthen the second filter's delay until the total is a whole frame.
+            rest: ((half_out + model_latency) * dev).div_ceil(int),
+        }
+    }
+
+    fn latency(&self) -> usize {
+        self.half_in + self.rest
+    }
+}
+
 impl Converter {
     /// Also returns the whole delay, which is an exact number of device frames.
     fn new(device: usize, internal: usize, model_latency: usize) -> (Self, usize) {
-        let divisor = gcd(device, internal);
-        let (dev, int) = (device / divisor, internal / divisor);
-        let half_in = taps(int, dev) / 2;
-        let half_out = taps(dev, int) / 2;
-        // Lengthen the second filter's delay until the total is a whole frame.
-        let rest = ((half_out + model_latency) * dev).div_ceil(int);
+        let plan = Plan::new(device, internal, model_latency);
+        let latency = plan.latency();
+        let Plan {
+            dev,
+            int,
+            half_in,
+            half_out,
+            rest,
+        } = plan;
         let down_delay = rest * int - model_latency * dev;
         let most = CHUNK * int / dev + 2;
         let converter = Self {
@@ -97,7 +147,7 @@ impl Converter {
             tainted: 0,
             taint_frames: (2 * half_out + 2) * dev / int + 2,
         };
-        (converter, half_in + rest)
+        (converter, latency)
     }
 
     fn process(

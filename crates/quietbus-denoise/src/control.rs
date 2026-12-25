@@ -42,6 +42,12 @@ impl Shared {
         f32::from_bits(self.amount.load(Ordering::Relaxed))
     }
 
+    pub(crate) fn set_amount(&self, amount: f32) {
+        let amount = if amount.is_finite() { amount } else { 0.0 };
+        self.amount
+            .store(amount.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
     pub(crate) fn set_progress(&self, progress: Option<f32>) {
         let value = progress.unwrap_or(IDLE);
         self.progress.store(value.to_bits(), Ordering::Relaxed);
@@ -118,10 +124,13 @@ impl RoomControl {
 
     /// Sets how much noise may be removed, from 0.0 (none) to 1.0 (30 dB).
     pub fn set_amount(&self, amount: f32) {
-        let amount = if amount.is_finite() { amount } else { 0.0 };
-        self.shared
-            .amount
-            .store(amount.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.shared.set_amount(amount);
+    }
+
+    /// False once the denoiser is gone, so nothing listens any more.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        !self.commands.is_abandoned()
     }
 
     /// Listens to the room for 2 to 30 seconds while audio keeps playing. A

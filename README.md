@@ -35,6 +35,7 @@ cargo run --release -p quietbus-dsp --example bench
 |---|---|
 | `quietbus-dsp` | Audio effects. No OS code. |
 | `quietbus-core` | The interface each OS must provide, and the mic chain. |
+| `quietbus-noise` | Joins the room profile and the neural models for the mixer. |
 | `quietbus-macos` | Core Audio backend. |
 | `quietbus-windows` | WASAPI backend. |
 | `quietbus` | The program itself. |

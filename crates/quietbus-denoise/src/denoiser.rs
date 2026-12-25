@@ -80,6 +80,12 @@ impl RoomDenoiser {
         Ok((control, denoiser))
     }
 
+    /// Same as [`RoomControl::set_amount`], for a caller that already reads the
+    /// amount on the audio thread.
+    pub fn set_amount(&self, amount: f32) {
+        self.link.shared.set_amount(amount);
+    }
+
     fn range_db(&self) -> f32 {
         self.link.shared.amount() * MAX_REDUCTION_DB
     }

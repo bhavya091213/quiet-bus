@@ -262,6 +262,21 @@ fn a_model_that_cannot_start_leaves_the_voice_on_and_says_so() {
 }
 
 #[test]
+fn a_model_that_fails_after_the_stream_opened_is_reported_too() {
+    let computer = Computer::new();
+    let (mut mixer, noise) = mixer(&computer);
+    *noise.late_problem.lock().unwrap() = Some("The model did not load.".into());
+    assert_eq!(mixer.snapshot().mic.strip.noise_problem, None, "it is off");
+    mixer.set_mic_on(true);
+    let strip = mixer.snapshot().mic.strip;
+    assert_eq!(strip.condition, Condition::Running);
+    assert_eq!(
+        strip.noise_problem.as_deref(),
+        Some("The model did not load.")
+    );
+}
+
+#[test]
 fn a_silent_mic_and_live_numbers_are_reported() {
     let computer = Computer::new();
     let (mut mixer, _) = mixer(&computer);

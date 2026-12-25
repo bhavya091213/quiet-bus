@@ -100,12 +100,16 @@ impl Strip {
 
     pub(crate) fn snapshot(
         &self,
+        id: &StripId,
         condition: Condition,
         factory: &dyn NoiseFactory,
     ) -> StripSnapshot {
         let stats = self.runner.stream().map(ActiveStream::stats);
         let (noise_problem, noise_failures) = match stats {
-            Some(_) => self.health.read(),
+            Some(_) => {
+                let (problem, failures) = self.health.read();
+                (problem.or_else(|| factory.problem(id)), failures)
+            }
             None => (None, 0),
         };
         StripSnapshot {

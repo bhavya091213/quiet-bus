@@ -3,7 +3,8 @@
 //! Every model runs on a worker thread. The audio thread only copies samples to
 //! and from lock-free queues, and reports a late result instead of waiting.
 //!
-//! To add a model, implement [`FrameModel`] in one file and list it in [`build`].
+//! To add a model, implement [`FrameModel`] in one file and list it in [`build`]
+//! and [`latency_frames`].
 
 mod deepfilter;
 mod denoiser;
@@ -87,6 +88,19 @@ impl fmt::Display for NeuralError {
 }
 
 impl std::error::Error for NeuralError {}
+
+/// Delay that [`build`] will add with these options, in device frames, without
+/// loading the model. `None` when this build does not contain the model or the
+/// options are out of range.
+#[must_use]
+pub fn latency_frames(model: NeuralModel, options: &NeuralOptions) -> Option<usize> {
+    let delay_hops = match model {
+        NeuralModel::RnNoise => RnNoise::DELAY_HOPS,
+        NeuralModel::DeepFilterNet3 => DeepFilterNet3::DELAY_HOPS,
+        _ => return None,
+    };
+    denoiser::latency(delay_hops, options)
+}
 
 /// Loads a model and starts its worker. Slow: never call it on an audio thread.
 ///
