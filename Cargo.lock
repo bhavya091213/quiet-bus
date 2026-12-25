@@ -40,6 +40,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "quietbus-neural"
+version = "0.1.0"
+dependencies = [
+ "quietbus-core",
+ "rtrb",
+]
+
+[[package]]
 name = "quietbus-windows"
 version = "0.1.0"
 dependencies = [

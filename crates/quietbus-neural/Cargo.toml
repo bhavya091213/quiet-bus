@@ -1,0 +1,15 @@
+[package]
+name = "quietbus-neural"
+description = "Neural noise removal for Quietbus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quietbus-core.workspace = true
+rtrb = "0.3"
