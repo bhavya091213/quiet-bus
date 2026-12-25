@@ -117,9 +117,8 @@ impl Store {
     }
 
     fn set_aside(&self, why: &str, what_happened: &str) -> Loaded {
-        let kept = self.path.with_file_name(format!("settings.{why}.json"));
-        let (outcome, can_save) = match fs::rename(&self.path, &kept) {
-            Ok(()) => (format!("The old file is kept as {}.", kept.display()), true),
+        let (outcome, can_save) = match self.move_aside(why) {
+            Ok(kept) => (format!("The old file is kept as {}.", kept.display()), true),
             Err(error) => (
                 format!("It could not be moved aside, so changes will not be saved: {error}."),
                 false,
@@ -129,6 +128,33 @@ impl Store {
             config: Config::default(),
             problem: Some(format!("{what_happened} Quietbus started fresh. {outcome}")),
             can_save,
+        }
+    }
+
+    /// Renames the file to a name no earlier copy has, and returns that.
+    fn move_aside(&self, why: &str) -> io::Result<PathBuf> {
+        let mut number = 1_u32;
+        loop {
+            let name = match number {
+                1 => format!("settings.{why}.json"),
+                _ => format!("settings.{why}-{number}.json"),
+            };
+            let kept = self.path.with_file_name(name);
+            // An empty file reserves the name, as renaming would replace a copy.
+            match File::create_new(&kept) {
+                Ok(_) => {
+                    return match fs::rename(&self.path, &kept) {
+                        Ok(()) => Ok(kept),
+                        Err(error) => {
+                            // Still empty: only the reservation goes.
+                            let _ = fs::remove_file(&kept);
+                            Err(error)
+                        }
+                    };
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => return Err(error),
+            }
         }
     }
 
