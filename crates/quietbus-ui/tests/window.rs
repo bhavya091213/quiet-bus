@@ -226,7 +226,11 @@ fn an_output_can_be_picked_for_the_apps() {
 
 #[test]
 fn a_plugin_is_added_played_and_saved_before_the_mixer_ends() {
-    let folder = std::env::temp_dir().join(format!("quietbus-window-{}", std::process::id()));
+    // The time too: the system gives an ended run's process number out again, and
+    // its folder would bring its plugin along.
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let unique = format!("{}-{}", std::process::id(), now.as_nanos());
+    let folder = std::env::temp_dir().join(format!("quietbus-window-{unique}"));
     let rig = rig_with(Some(Store::in_folder(&folder)));
     let run = |rounds| {
         for _ in 0..rounds {
@@ -324,14 +328,24 @@ fn a_mic_from_last_time_can_be_muted_while_an_output_is_slow() {
         platform.open_output_slowly(Duration::from_secs(4));
         mixer.turn_all_on_at_first_tick();
         // Slow to list its devices too, which a closed message must not hide.
-        std::thread::sleep(Duration::from_millis(1_500));
+        std::thread::sleep(Duration::from_millis(3_000));
     });
-    rig.play(25);
-    assert!(rig.desk.notice().contains("not being sent yet"));
+    // The message comes after a second of real time. A busy computer plays
+    // frames slowly, so wait for the message and not for a number of frames.
+    let is_admitted = (0..50).any(|_| {
+        rig.play(1);
+        rig.desk.notice().contains("not being sent yet")
+    });
+    assert!(is_admitted, "{:?}", rig.desk.notice());
     assert_eq!(rig.platform.mic_output(), 0.0);
     rig.click(936.0, 492.0);
-    rig.play(20);
-    assert!(rig.platform.mic_output() > 0.01, "calls hear the mic");
+    let is_live = (0..100).any(|_| {
+        rig.play(1);
+        rig.platform.mic_output() > 0.01
+    });
+    assert!(is_live, "calls hear the mic");
+    // The window takes the first report on its next look, one frame later.
+    rig.play(2);
     assert!(!rig.desk.notice().contains("not being sent"));
 
     rig.click(336.0, 119.0);
